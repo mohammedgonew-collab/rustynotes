@@ -1,0 +1,14 @@
+# The tests in this crate run one at a time.
+#
+# Two things in the library are deliberately process-wide: the single PDFium
+# instance (bound once, leaked, and not thread-safe) and the version store
+# (`safety::configure` / `begin_session`: one root, one session, one set of files
+# already copied). libtest runs tests on every core by default, so two tests then
+# share those globals: a copy lands in another test's store, one test's
+# `begin_session` clears another's "already copied" set, and two PDFium calls at
+# once render the wrong pixels or crash the process. The suite is written for one
+# test at a time - `safety::tests` says so in its module comment - so make that the
+# default here instead of a flag someone has to remember. It sits at the repository
+# root so it applies whether cargo is started here or in `core/`.
+[env]
+RUST_TEST_THREADS = "1"

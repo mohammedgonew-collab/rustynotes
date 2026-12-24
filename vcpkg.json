@@ -1,0 +1,11 @@
+{
+  "name": "rustynotes-ocr",
+  "version-string": "1.0.0",
+  "builtin-baseline": "d0ea64a3e4df914ed4c7338015edfee54def1a87",
+  "dependencies": [
+    {
+      "name": "tesseract",
+      "default-features": false
+    }
+  ]
+}

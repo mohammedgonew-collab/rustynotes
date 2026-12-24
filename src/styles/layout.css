@@ -1,0 +1,648 @@
+/* ==========================================================================
+   Layout — the shell: top bar, stage, collapsible notes column, status bar.
+   Everything uses logical properties so the Arabic build mirrors by itself.
+   ========================================================================== */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-app);
+  isolation: isolate;
+}
+
+/* ---------------------------------------------------------------- top bar */
+/* The app draws its own window chrome: one slim strip. Left to right the mark
+   and wordmark, the rail's chevron, Open PDF, the open document with its
+   counts, then page navigation, the mode switch, zoom, settings and the window
+   buttons. The gap after the document is the drag region. Logical properties
+   mirror the bar in Arabic, window buttons included. */
+
+.topbar {
+  position: relative;
+  z-index: var(--z-30);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  height: var(--topbar-h);
+  flex: none;
+  /* The tallest control is the page group at 34px; the bar is that plus an
+     even margin above and below, and every child centres on the same line. */
+  padding-inline: var(--sp-8) var(--sp-2);
+  background: var(--surface-sunken);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.topbar__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  flex: none;
+  height: 100%;
+  padding-inline: var(--sp-4);
+}
+
+.topbar__mark {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: var(--r-8);
+  background: var(--brand-soft);
+  box-shadow: inset 0 0 0 1px var(--brand-border);
+  color: var(--brand);
+}
+
+.topbar__mark svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* Uppercase has no descenders, so its ink sits a pixel above the bar's centre
+   line. One pixel down puts it level with the icons beside it. */
+.topbar__wordmark {
+  transform: translateY(1px);
+  font-size: var(--fs-12-5);
+  font-weight: var(--fw-650);
+  letter-spacing: var(--ls-0-16em);
+  text-transform: uppercase;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* Centred on the gap, not on the boxes: the wordmark's letter-spacing leaves a
+   sliver of air after its last glyph and the chevron button carries its own
+   padding, so the divider takes all its room on the wordmark side. */
+.topbar__rule {
+  width: 1px;
+  height: 18px;
+  flex: none;
+  margin-inline: var(--sp-6) 0;
+  background: var(--border-subtle);
+}
+
+/* The divider before the window buttons sits in the icon run, so it takes the
+   icon run's spacing rather than the label divider's. */
+.topbar__rule--end {
+  margin-inline-start: var(--sp-8);
+}
+
+.topbar__btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex: none;
+  border: 0;
+  border-radius: var(--r-6);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.topbar__btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.topbar__btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.topbar__btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.topbar__btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* The two icons after the zoom pill start the icon run: they take the same air
+   on their leading side as an icon's own slot leaves on its trailing side, so
+   every gap in that run measures the same from glyph to glyph. */
+.topbar__btn--lead {
+  margin-inline-start: var(--sp-8);
+}
+
+.topbar__btn--close:hover {
+  background: var(--danger);
+  color: var(--text-primary);
+}
+
+.topbar__open {
+  gap: var(--sp-2);
+  flex: none;
+}
+
+/* The name block owns whatever room is left before the page group, so a short
+   name never slides the controls sideways and a long one truncates against the
+   page group instead of at an arbitrary width. The full name is on hover. */
+.topbar__doc {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-4);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: var(--sp-4);
+  /* Room between the name and the file action beside it. */
+  margin-inline-start: var(--sp-4);
+  line-height: var(--lh-1-15);
+  text-align: start;
+}
+
+/* Both lines align to the bar's own start edge, so they share one edge in
+   Arabic as they do in English; each line's own script still decides the glyph
+   order inside it, because the text sits in a bdi. */
+.topbar__doc-name,
+.topbar__doc-meta {
+  text-align: start;
+}
+
+.topbar__doc-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-12-5);
+  font-weight: var(--fw-550);
+  color: var(--text-secondary);
+}
+
+.topbar__doc-meta {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-10-5);
+  color: var(--text-faint);
+}
+
+/* Window buttons are the bar's icon buttons, not the OS title bar's: same box,
+   same icon size, same hover. */
+.topbar__winctl {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  /* The window buttons sit at the far edge of the bar, where Windows puts
+     them, not tucked behind the last control. The auto margin takes up
+     whatever the bar has left, so the drag region is the space between. */
+  margin-inline-start: auto;
+  flex: none;
+}
+
+/* Below 1120 the bar runs out of room before the document name does. The
+   wordmark folds away first, and the name narrows with it; nothing wraps and
+   nothing leaves the bar. */
+@media (max-width: 1120px) {
+  .topbar__wordmark {
+    display: none;
+  }
+
+}
+
+/* ------------------------------------------------------------------ stage */
+
+.body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  /* Reserve the scrollbar so mounting a page never changes the page width,
+     which would otherwise re-render every page again. */
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  background: radial-gradient(
+      140% 90% at 50% -10%,
+      var(--sheen-strong),
+      var(--sheen-none) 62%
+    ),
+    var(--bg-stage);
+  padding: var(--sp-32);
+  scroll-behavior: smooth;
+}
+
+.stage__inner {
+  /* Exactly the width the stage owns. The page takes its width from this, as a
+     percentage, so "fit" can never exceed the space the panel leaves behind. */
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+/* --------------------------------------------------------- notes column */
+
+.panel-col {
+  position: relative;
+  flex: none;
+  width: var(--panel-w);
+  overflow: hidden;
+  background: transparent;
+  transition: width var(--dur-slow) var(--ease-out);
+}
+
+.panel-col[data-open='false'] {
+  width: 0;
+}
+
+/* The column reserves the width; the sheet inside floats with a small gap on
+   every side, so it reads as glass laid over the ground rather than a wall. */
+/* A folded-away notes column leaves this handle on its edge to bring it back. */
+.panel-handle {
+  position: absolute;
+  z-index: var(--z-6);
+  inset-block-start: 50%;
+  inset-inline-end: var(--sp-6);
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 64px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--r-10);
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.panel-handle[data-side='start'] {
+  inset-inline-end: auto;
+  inset-inline-start: var(--sp-6);
+}
+
+.panel-handle:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.panel-handle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.panel-handle svg {
+  width: 15px;
+  height: 15px;
+}
+
+.panel-col__inner {
+  position: absolute;
+  inset: 0;
+  width: var(--panel-w);
+  padding: var(--sp-10);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  transition: opacity var(--dur) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out),
+    visibility 0s linear 0s;
+}
+
+/* Sliding out: fade and drift a few pixels, then stop hit-testing. */
+.panel-col[data-open='false'] .panel-col__inner {
+  opacity: 0;
+  transform: translateX(10px);
+  visibility: hidden;
+  transition: opacity var(--dur-fast) var(--ease-in-out),
+    transform var(--dur-slow) var(--ease-out),
+    visibility 0s linear var(--dur-slow);
+}
+
+[dir='rtl'] .panel-col[data-open='false'] .panel-col__inner {
+  transform: translateX(-10px);
+}
+
+/* ------------------------------------------------------------- status bar */
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  overflow: hidden;
+  height: var(--statusbar-h);
+  flex: none;
+  padding-inline: var(--sp-12);
+  background: var(--surface-glass);
+  backdrop-filter: blur(20px) saturate(130%);
+  -webkit-backdrop-filter: blur(20px) saturate(130%);
+  box-shadow: inset 0 1px 0 var(--border-inset);
+  color: var(--text-muted);
+  font-size: var(--fs-11-5);
+  user-select: none;
+}
+
+.statusbar__group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+.statusbar__group--end {
+  margin-inline-start: auto;
+  gap: var(--sp-12);
+}
+
+.statusbar__file {
+  max-width: 42ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.statusbar__dot {
+  width: 3px;
+  height: 3px;
+  border-radius: var(--r-full);
+  background: var(--text-faint);
+  flex: none;
+}
+
+.statusbar__flash {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  color: var(--ok-text);
+  animation: flash-in var(--dur) var(--ease-out);
+}
+
+.statusbar__flash[data-tone='error'] {
+  color: var(--danger-text);
+}
+
+@keyframes flash-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ----------------------------------------------------------------- notices */
+
+/* An error stays legible even while a sheet is open: the notice strip sits
+   above the modal scrim, at the window's own edge. */
+.notices {
+  position: relative;
+  z-index: var(--z-70);
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
+
+.notice-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: var(--sp-6) var(--sp-12);
+  font-size: var(--fs-12-5);
+  border-block-end: var(--hairline) solid var(--border-subtle);
+}
+
+.notice-bar[data-tone='warn'] {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.notice-bar[data-tone='error'] {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.notice-bar__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------- utilities */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.statusbar__warn {
+  display: inline-flex;
+  color: var(--warn-text);
+}
+
+.statusbar__warn .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.statusbar__hint {
+  min-width: 0;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The notes column can sit on either side of the page; the shell is a row, so
+   moving it is an order change rather than a different layout. */
+.panel-col[data-side='start'] {
+  order: -1;
+}
+
+/* ------------------------------------------------------------- resize edges */
+/* The native frame is gone, so the app draws its own resize border: invisible
+   strips on the four edges and four corners. Physical sides, because a window
+   edge is a physical thing and does not mirror in Arabic. */
+
+.resizers {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-900);
+  pointer-events: none;
+}
+
+.resizer {
+  position: fixed;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.resizer--n {
+  top: 0;
+  left: var(--sp-12);
+  right: var(--sp-12);
+  height: 4px;
+  cursor: ns-resize;
+}
+
+.resizer--s {
+  bottom: 0;
+  left: var(--sp-12);
+  right: var(--sp-12);
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.resizer--w {
+  top: var(--sp-12);
+  bottom: var(--sp-12);
+  left: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.resizer--e {
+  top: var(--sp-12);
+  bottom: var(--sp-12);
+  right: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.resizer--nw,
+.resizer--ne,
+.resizer--sw,
+.resizer--se {
+  width: 12px;
+  height: 12px;
+}
+
+.resizer--nw {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
+.resizer--ne {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.resizer--sw {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.resizer--se {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
+}
+
+/* -------------------------------------------------------------- study mode */
+/* Everything but the page and its notes goes away. The notes sit beside the
+   page or float over it, his choice, remembered for the next time. */
+
+/* Study mode gives the page the window: the reading margins come off, so the
+   page runs nearly edge to edge and shows more of itself. */
+.app[data-study='true'] .stage {
+  padding: var(--sp-6);
+}
+
+/* With the notes floating over the page, the stage keeps their width clear so
+   no text ever sits underneath the panel. */
+.app[data-study='true'][data-notes-over='true'] .stage {
+  padding-inline-end: calc(min(320px, 38vw) + var(--sp-12));
+}
+
+.study-controls {
+  position: fixed;
+  z-index: var(--z-80);
+  inset-block-start: var(--sp-8);
+  /* Over the page, never over the notes panel's header. */
+  inset-inline-start: var(--sp-8);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-4);
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--r-pill);
+  background: var(--surface-glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-card);
+  opacity: 0.5;
+  transition: opacity var(--dur) var(--ease-out);
+}
+
+.study-controls:hover,
+.study-controls:focus-within {
+  opacity: 1;
+}
+
+.study-controls__exit {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.study-controls__exit:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.study-controls__exit svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Notes over the page: the same column, lifted off the ground as glass. */
+.app[data-study='true'] .panel-col[data-over='true'] {
+  position: absolute;
+  inset-block: var(--sp-12);
+  inset-inline-end: var(--sp-12);
+  width: min(320px, 38vw);
+  z-index: var(--z-45);
+  border-radius: var(--r-14);
+  box-shadow: var(--shadow-pop);
+}
+
+.app[data-study='true'] .panel-col[data-over='true'] .panel-col__inner {
+  width: 100%;
+  border-radius: var(--r-14);
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+}

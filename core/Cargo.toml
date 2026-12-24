@@ -1,0 +1,25 @@
+[package]
+name = "rustynotes-core"
+version = "0.1.46"
+edition = "2021"
+publish = false
+
+[lib]
+name = "rustynotes_core"
+path = "src/lib.rs"
+
+[dependencies]
+pdfium-render = { version = "0.8", features = ["sync"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
+lopdf = "0.48"
+ttf-parser = "0.25"
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
+libloading = "0.8"
+png = "0.17"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+sha2 = "0.10"
+serde_json = "1"
+ureq = "2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+notify = "6"

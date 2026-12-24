@@ -1,0 +1,9 @@
+/* RustyNotes stylesheet entry.
+   Colour, type and spacing all come from the theme layer (src/theme): the
+   preset writes its tokens onto <html> before the first paint, and every
+   rule below reads them. No stylesheet in this folder defines a colour. */
+@import './styles/base.css';
+@import './styles/layout.css';
+@import './styles/components.css';
+@import './styles/palette.css';
+@import './styles/shell.css';

@@ -1,0 +1,9 @@
+# The headless tools that read and edit PDFs through the core crate live here, so
+# a reviewer on a Linux box with no display can run them without the app.
+#
+# `src-tauri` is deliberately excluded: it is the desktop shell, it needs a GUI
+# toolchain, and nothing in `tools/` should be able to pull Tauri into a build.
+[workspace]
+resolver = "2"
+members = ["core", "tools/rn-cli"]
+exclude = ["src-tauri"]

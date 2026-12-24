@@ -1,0 +1,119 @@
+name: windows-ocr
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core, src-tauri
+
+      # vcpkg at the baseline pinned in vcpkg.json, so the OCR build is the same
+      # every run. The binary cache makes repeat runs cheap; the first one builds
+      # tesseract and leptonica from source.
+      - name: Check out vcpkg (pinned baseline)
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: d0ea64a3e4df914ed4c7338015edfee54def1a87
+          path: vcpkg
+          fetch-depth: 1
+
+      - name: Cache vcpkg artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            vcpkg_installed
+            vcpkg/downloads
+          key: vcpkg-${{ runner.os }}-d0ea64a3-${{ hashFiles('vcpkg.json') }}
+
+      - name: Bootstrap vcpkg
+        shell: pwsh
+        run: |
+          .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          "VCPKG_ROOT=${{ github.workspace }}\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Builds tesseract + tessdata into src-tauri/resources and enforces the
+      # 25 MB payload budget. Also publishes RN_TESSERACT_LIB / RN_TESSDATA.
+      - name: Fetch OCR runtime
+        shell: pwsh
+        run: ./scripts/fetch-ocr-runtime.ps1 -MaxOcrBytes 26214400
+
+      # The repository does not carry pdfium.dll and nothing opens without it.
+      - name: Fetch PDFium
+        shell: pwsh
+        run: ./scripts/fetch-pdfium.ps1
+
+      # Proves the Windows DLLs load and initialise, English and Arabic, through the
+      # same Engine the app uses. The page recognition from the built exe comes
+      # later in the job, after the bundle exists.
+      - name: OCR engine loads on Windows
+        working-directory: core
+        run: cargo test -p rustynotes-core --lib ocr -- --nocapture
+
+      - run: npm ci
+
+      - name: Build installer
+        run: npm run tauri build
+
+      - name: Assert the packaged runtime sits beside the exe
+        shell: pwsh
+        run: |
+          $release = "src-tauri/target/release"
+          # The engine library is matched by pattern, because the pinned build
+          # names it libtesseract-5.dll and a later one may rename it again.
+          $engines = @(Get-ChildItem $release -Filter "*tesseract*.dll" -ErrorAction SilentlyContinue)
+          if ($engines.Count -eq 0) { throw "no tesseract engine library beside the exe in $release" }
+          foreach ($path in @("$release/tessdata/eng.traineddata", "$release/tessdata/ara.traineddata", "$release/pdfium.dll")) {
+            if (-not (Test-Path $path)) { throw "missing from the build: $path" }
+          }
+          $payload = @($engines) + @(Get-ChildItem "$release/tessdata" -Filter *.traineddata)
+          $total = ($payload | Measure-Object -Property Length -Sum).Sum
+          foreach ($file in $payload) { "{0,-60} {1,12:N0} bytes" -f $file.Name, $file.Length }
+          "OCR payload beside the exe: {0:N0} bytes" -f $total
+
+      # A real recognition from the built binary, not just a loaded DLL. The page
+      # is a pinned public sample (pdfobject.com, 18 KB, one page of Latin text),
+      # so the log carries words and a time on every run.
+      - name: OCR smoke on a real page from the built exe
+        shell: pwsh
+        run: |
+          $url = "https://pdfobject.com/pdf/sample.pdf"
+          $sha = "229defbb0cee6f02673a5cde290d0673e75a0dc31cec43989c8ab2a4eca7e1bb"
+          $pdf = Join-Path $env:RUNNER_TEMP "smoke-sample.pdf"
+          Invoke-WebRequest -Uri $url -OutFile $pdf -UseBasicParsing
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $pdf).Hash.ToLowerInvariant()
+          if ($actual -ne $sha) { throw "sample pdf checksum mismatch: $actual" }
+          $exe = "src-tauri/target/release/rustynotes.exe"
+          $report = Join-Path $env:RUNNER_TEMP "ocr-smoke.txt"
+          # The exe is a GUI-subsystem binary: calling it with & gives PowerShell no
+          # exit code ($LASTEXITCODE is empty). Start-Process -Wait -PassThru does.
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--ocr-smoke', $pdf, '1', '--ocr-smoke-report', $report) -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report | ForEach-Object { Write-Host $_ } }
+          if ($proc.ExitCode -ne 0) { throw "ocr smoke failed with exit code $($proc.ExitCode)" }
+          $text = Get-Content $report -Raw
+          if ($text -notmatch "result: OK") { throw "ocr smoke did not report OK" }
+          if ($text -notmatch "recognised: [1-9][0-9]* words") { throw "ocr smoke recognised no words" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustynotes-windows
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: warn

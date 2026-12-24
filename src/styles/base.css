@@ -1,0 +1,213 @@
+/* ==========================================================================
+   Base — reset, document defaults, focus, scrollbars, shared primitives.
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+html {
+  background: var(--bg-app);
+}
+
+body {
+  margin: 0;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-13-5);
+  line-height: var(--lh-1-5);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+/* `hidden` has to beat the component display rules below it. */
+[hidden] {
+  display: none !important;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* One focus treatment for the whole app: a crisp amber ring, offset, only for
+   keyboard users. Mouse clicks never leave a ring behind. */
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: var(--stroke-2) solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+/* Quiet scrollbars that belong to the dark chrome. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--r-pill);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Arabic UI: the Arabic face leads, with a touch more leading. */
+html[lang='ar'] body {
+  font-family: 'IBM Plex Sans Arabic', 'Manrope Variable', system-ui, 'Segoe UI',
+    Tahoma, Arial, sans-serif;
+  line-height: var(--lh-1-62);
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  letter-spacing: var(--ls-n0-01em);
+}
+
+/* A note body or input in either language: keep the text's own direction. */
+.rtl-body {
+  font-family: var(--font-note);
+  unicode-bidi: plaintext;
+  text-align: start;
+  line-height: var(--lh-1-72);
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.smallcaps {
+  font-variant-caps: all-small-caps;
+  letter-spacing: var(--ls-0-09em);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -var(--sp-1);
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Icons are drawn on a 24x24 grid, one stroke weight, rounded joins. */
+.icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  overflow: visible;
+}
+
+.icon--solid {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* Direction-bearing glyphs. `--mirror` flips only in RTL; `--flip` is the
+   same glyph drawn the other way, so it flips back in RTL. */
+[dir='rtl'] .icon--mirror {
+  transform: scaleX(-1);
+}
+
+.icon--flip {
+  transform: scaleX(-1);
+}
+
+[dir='rtl'] .icon--flip {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

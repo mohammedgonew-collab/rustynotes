@@ -1,0 +1,1695 @@
+
+/* ------------------------------------------------------------------ shell */
+
+.shell {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.shell__side {
+  display: flex;
+  flex: 0 0 auto;
+  border-inline-end: var(--hairline) solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+.shell__rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 62px;
+  padding: var(--sp-8) var(--sp-4);
+  border-inline-end: var(--hairline) solid var(--border-subtle);
+}
+
+.shell__place {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  width: 52px;
+  height: 44px;
+  border-radius: 11px;
+  color: var(--text-secondary);
+  transition: background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.shell__place:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.shell__place[data-active='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.shell__place svg {
+  width: 17px;
+  height: 17px;
+}
+
+.shell__place-label {
+  font-size: var(--fs-10-5);
+  line-height: var(--lh-1);
+  letter-spacing: var(--ls-0-01em);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell__place[data-active='true'] .shell__place-label {
+  color: var(--accent);
+}
+
+.shell__rail-gap {
+  flex: 1 1 auto;
+}
+
+.shell__panel {
+  display: flex;
+  flex-direction: column;
+  width: 272px;
+  min-height: 0;
+}
+
+.shell__main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------------------------------------------------------------- library */
+
+.lib__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-16) var(--sp-14) var(--sp-8);
+}
+
+.lib__title {
+  margin: 0;
+  font-size: var(--fs-12-5);
+  font-weight: var(--fw-600);
+  letter-spacing: var(--ls-0-01em);
+  color: var(--text-primary);
+}
+
+.lib__new {
+  display: flex;
+  gap: var(--sp-6);
+  padding: 0 var(--sp-12) var(--sp-10);
+}
+
+.lib__new input,
+.lib-folder__rename input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--r-8);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: var(--fs-11-5);
+}
+
+.lib__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--sp-8) var(--sp-20);
+  scrollbar-width: thin;
+}
+
+.lib-folder {
+  margin-bottom: var(--sp-6);
+}
+
+.lib-folder__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border-radius: var(--r-8);
+}
+
+.lib-folder__head:hover .lib-folder__act {
+  opacity: 1;
+}
+
+.lib-folder__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--sp-6) var(--sp-4);
+  color: var(--text-secondary);
+  font-size: var(--fs-11-5);
+}
+
+.lib-folder__toggle--static {
+  cursor: default;
+}
+
+/* Open points down, shut points at the side the list starts from: left in
+   English, right in Arabic. The glyph itself is drawn pointing left. */
+.lib-folder__toggle .icon {
+  width: 12px;
+  height: 12px;
+  transform: rotate(-90deg);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.lib-folder__toggle .icon[data-collapsed='true'] {
+  transform: rotate(0deg);
+}
+
+[dir='rtl'] .lib-folder__toggle .icon {
+  transform: rotate(-90deg);
+}
+
+[dir='rtl'] .lib-folder__toggle .icon[data-collapsed='true'] {
+  transform: rotate(180deg);
+}
+
+.lib-folder__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.lib-folder__count {
+  font-size: var(--fs-10);
+  color: var(--text-faint);
+}
+
+.lib-folder__act {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-6);
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.lib-folder__act:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.lib-folder__rename {
+  flex: 1 1 auto;
+  display: flex;
+  padding: var(--sp-2) 0;
+}
+
+.lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0 0 var(--sp-4) 0;
+  list-style: none;
+}
+
+.lib-file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-8);
+}
+
+.lib-file[data-open='true'] {
+  background: var(--accent-soft);
+}
+
+.lib-file__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--sp-6) var(--sp-8);
+  text-align: start;
+  border-radius: var(--r-8);
+}
+
+.lib-file__open:hover {
+  background: var(--surface-hover);
+}
+
+.lib-file__name {
+  font-size: var(--fs-11-5);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-file__meta {
+  font-size: var(--fs-10);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-file__move {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-6);
+  color: var(--text-faint);
+  opacity: 0;
+}
+
+.lib-file:hover .lib-file__move {
+  opacity: 1;
+}
+
+.lib-file__move:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.lib-move {
+  position: absolute;
+  z-index: var(--z-5);
+  inset-inline-end: var(--sp-4);
+  top: 100%;
+  min-width: 140px;
+  padding: var(--sp-4);
+  border-radius: var(--r-8);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-panel);
+}
+
+.lib-move__item {
+  display: block;
+  width: 100%;
+  padding: var(--sp-5) var(--sp-8);
+  border-radius: var(--r-5);
+  text-align: start;
+  font-size: var(--fs-10-5);
+  color: var(--text-secondary);
+}
+
+.lib-move__item:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.lib-move__item[data-active='true'] {
+  color: var(--accent);
+}
+
+.lib-empty {
+  padding: var(--sp-4) var(--sp-8) var(--sp-8);
+  font-size: var(--fs-10);
+  color: var(--text-faint);
+}
+
+/* ------------------------------------------------------------------ tabs */
+
+.tabs {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-6) var(--sp-8) 0;
+  overflow-x: auto;
+  border-block-end: var(--hairline) solid var(--border-subtle);
+  background: var(--surface-sunken);
+  scrollbar-width: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3) var(--sp-10);
+  border-radius: var(--r-8) var(--r-8) 0 0;
+  border: var(--hairline) solid transparent;
+  border-block-end: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-10-5);
+  white-space: nowrap;
+}
+
+.tab[data-active='true'] {
+  background: var(--bg-app);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.tab__label {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: var(--sp-3) 0;
+}
+
+.tab__close {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-5);
+  color: var(--text-faint);
+  opacity: 0;
+}
+
+.tab:hover .tab__close,
+.tab[data-active='true'] .tab__close {
+  opacity: 1;
+}
+
+.tab__close:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.tab__close .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.tab--new {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  padding: 0;
+  color: var(--text-faint);
+}
+
+.tab--new:hover {
+  color: var(--accent);
+}
+
+/* ---- Settings, as a screen of its own -------------------------------- */
+.settings {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-40, var(--z-40));
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.settings__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: var(--sp-12) var(--sp-20);
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+.settings__heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.settings__title {
+  font-family: var(--font-display);
+  font-size: var(--fs-19);
+  font-weight: var(--fw-600);
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.settings__subtitle {
+  font-size: var(--fs-11-5);
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.settings__body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
+  width: 100%;
+  max-width: 52rem;
+  margin-inline: auto;
+  padding: var(--sp-20) var(--sp-20) var(--sp-44);
+}
+
+.settings__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  padding: var(--sp-12) var(--sp-16);
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--r-12);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-card);
+}
+
+.settings__section-title {
+  margin: 0;
+  font-size: var(--fs-10-5);
+  font-weight: var(--fw-700);
+  letter-spacing: var(--ls-0-08em);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.settings__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+}
+
+.settings__row--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.settings__row--tight {
+  padding-top: var(--sp-6);
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+
+.settings__label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  font-size: var(--fs-12-5);
+  color: var(--text-primary);
+}
+
+.settings__hint {
+  font-size: var(--fs-11-5);
+  color: var(--text-muted);
+}
+
+.settings__prose {
+  margin: 0;
+  font-size: var(--fs-12-5);
+  line-height: var(--lh-1-6);
+  color: var(--text-secondary);
+  max-width: 60ch;
+}
+
+.settings .kbd-list {
+  gap: var(--sp-6);
+}
+
+.settings .kbd-list__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  font-size: var(--fs-11-5);
+  color: var(--text-secondary);
+}
+
+.settings .kbd-list__keys {
+  display: flex;
+  gap: var(--sp-4);
+}
+
+.settings .kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--sp-20);
+  padding: 0 var(--sp-4);
+  height: var(--sp-20);
+  border: var(--hairline) solid var(--border-strong);
+  border-bottom-width: var(--stroke-2);
+  border-radius: var(--r-6);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-10-5);
+  color: var(--text-secondary);
+}
+
+/* A real switch, token-built. */
+.switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--sp-32);
+  height: var(--sp-16);
+  border-radius: var(--r-pill);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--surface-sunken);
+  padding: 0;
+  transition: background var(--dur) var(--ease-out),
+    border-color var(--dur) var(--ease-out);
+}
+
+.switch__knob {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: var(--sp-4);
+  width: var(--sp-8);
+  height: var(--sp-8);
+  border-radius: var(--r-pill);
+  background: var(--text-muted);
+  transform: translateY(-50%);
+  transition: inset-inline-start var(--dur) var(--ease-out),
+    background var(--dur) var(--ease-out);
+}
+
+.switch[data-on='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.switch[data-on='true'] .switch__knob {
+  inset-inline-start: calc(100% - var(--sp-8) - var(--sp-4));
+  background: var(--accent);
+}
+
+/* ---- Library as cards ------------------------------------------------ */
+.lib-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-6);
+  margin: 0;
+  padding: var(--sp-4) var(--sp-8) var(--sp-8);
+  list-style: none;
+}
+
+.lib-file {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--r-10);
+  background: var(--surface-2);
+  overflow: hidden;
+  transition: border-color var(--dur) var(--ease-out),
+    background var(--dur) var(--ease-out), transform var(--dur) var(--ease-out);
+}
+
+.lib-file:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  transform: translateY(-1px);
+}
+
+.lib-file[data-open='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.lib-file__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  width: 100%;
+  padding: var(--sp-6);
+  text-align: start;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.lib-file__cover {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--r-8);
+  background: var(--surface-sunken);
+  border: var(--hairline) solid var(--border-subtle);
+}
+
+.lib-file__sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  justify-content: flex-start;
+  width: 46%;
+  height: 74%;
+  padding: var(--sp-6) var(--sp-4);
+  border-radius: var(--r-6);
+  background: var(--page-paper);
+  box-shadow: var(--shadow-card);
+}
+
+.lib-file__line {
+  height: 1px;
+  background: var(--border-strong);
+  border-radius: var(--r-pill);
+}
+
+.lib-file__line:first-child {
+  width: 62%;
+  background: var(--accent-border);
+}
+
+.lib-file__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.lib-file__name {
+  font-size: var(--fs-11-5);
+  line-height: 1.3;
+  color: var(--text-primary);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.lib-file__meta {
+  font-size: var(--fs-10-5);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-file__move {
+  position: absolute;
+  top: var(--sp-4);
+  inset-inline-end: var(--sp-4);
+  display: grid;
+  place-items: center;
+  width: var(--sp-20);
+  height: var(--sp-20);
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--r-6);
+  background: var(--surface-glass);
+  color: var(--text-secondary);
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease-out);
+}
+
+.lib-file:hover .lib-file__move,
+.lib-file__move:focus-visible {
+  opacity: 1;
+}
+
+.lib-file__move:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+/* ------------------------------------------------- the library screen */
+.shell__main {
+  position: relative;
+}
+
+.library-screen {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-5);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.library-screen__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  padding: var(--sp-16) var(--sp-20);
+  border-block-end: var(--hairline) solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+.library-screen__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-19);
+  font-weight: var(--fw-600);
+  color: var(--text-primary);
+}
+
+.library-screen__subtitle {
+  margin: var(--sp-4) 0 0;
+  font-size: var(--fs-11-5);
+  color: var(--text-muted);
+}
+
+.library-screen__body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--sp-16) var(--sp-20) var(--sp-32);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-16);
+}
+
+.library-screen__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+
+.library-screen__group-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  margin: 0;
+  font-size: var(--fs-10-5);
+  font-weight: var(--fw-600);
+  letter-spacing: var(--ls-0-08em);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.library-screen__group-title .icon {
+  width: var(--sp-12);
+  height: var(--sp-12);
+}
+
+.library-screen__group-title .tnum {
+  color: var(--text-faint);
+}
+
+.library-screen__group-empty {
+  margin: 0;
+  font-size: var(--fs-11-5);
+  color: var(--text-faint);
+}
+
+.library-screen__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--sp-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lib-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  width: 100%;
+  padding: var(--sp-6);
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--r-10);
+  background: var(--surface-1);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease-out),
+    background var(--dur) var(--ease-out), transform var(--dur) var(--ease-out);
+}
+
+.lib-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+}
+
+.lib-card[data-open='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.lib-card__cover {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--r-8);
+  background: var(--surface-sunken);
+}
+
+/* The first page of the file, when the engine has handed one back: the cover
+   shows the page itself, top-aligned, so a card is recognisable at a glance. */
+.lib-card__cover > .lib-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  border-radius: inherit;
+}
+
+.lib-card__name {
+  font-size: var(--fs-11-5);
+  color: var(--text-primary);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.lib-card__meta {
+  font-size: var(--fs-10-5);
+  color: var(--text-faint);
+}
+
+.library-screen__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-44) var(--sp-20);
+  text-align: center;
+}
+
+.library-screen__empty-title {
+  margin: 0;
+  font-size: var(--fs-14-5);
+  color: var(--text-primary);
+}
+
+.library-screen__empty-body {
+  margin: 0;
+  max-width: 44ch;
+  font-size: var(--fs-11-5);
+  color: var(--text-muted);
+}
+
+/* The library panel hides on its own; the icon rail stays where it is and the
+   document column takes the width back. */
+.shell__panel {
+  transition: width var(--dur-slow) var(--ease-out),
+    opacity var(--dur) var(--ease-out);
+}
+
+.shell__side[data-panel='hidden'] .shell__panel {
+  width: 0;
+  opacity: 0;
+  overflow: hidden;
+  visibility: hidden;
+  border: 0;
+}
+
+/* ---- Library as rows ------------------------------------------------- */
+/* Plainer than the cards: a state marker at the start edge, the name in the
+   primary colour, the folder and the day under it, and the move button at the
+   end edge. The open file is a filled accent row, not an outline. */
+
+.lib__filter {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  margin: 0 var(--sp-8) var(--sp-6);
+  padding-inline: var(--sp-6);
+  height: 28px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--r-8);
+  background: var(--surface-sunken);
+  color: var(--text-faint);
+}
+
+.lib__filter svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.lib__filter input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-11-5);
+  outline: none;
+}
+
+.lib__filter:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-4) var(--sp-6) var(--sp-6);
+}
+
+.lib-file {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-8);
+  background: transparent;
+  overflow: visible;
+}
+
+.lib-file:hover {
+  border: 0;
+  background: var(--surface-hover);
+  transform: none;
+}
+
+.lib-file[data-open='true'] {
+  border: 0;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.lib-file__open {
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  padding: var(--sp-6);
+  background: none;
+}
+
+.lib-file__state {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: var(--r-pill);
+  border: var(--hairline) solid var(--border-strong);
+  color: var(--text-on-accent);
+}
+
+.lib-file__state svg {
+  width: 10px;
+  height: 10px;
+}
+
+.lib-file__state[data-state='done'] {
+  border-color: transparent;
+  background: var(--ok);
+}
+
+.lib-file__state[data-state='part'] {
+  border-color: transparent;
+  background: var(--warn);
+}
+
+.lib-file__state[data-state='new'] {
+  background: transparent;
+}
+
+.lib-file__body {
+  flex: 1 1 auto;
+  gap: var(--sp-1);
+}
+
+.lib-file__name {
+  font-size: var(--fs-12-5);
+  font-weight: var(--fw-500);
+  line-height: var(--lh-1-25);
+  color: var(--text-primary);
+  display: block;
+  -webkit-line-clamp: 1;
+}
+
+.lib-file__meta {
+  font-size: var(--fs-10-5);
+  color: var(--text-muted);
+}
+
+.lib-file__move {
+  position: static;
+  inset-inline-end: auto;
+  width: 24px;
+  height: 24px;
+  margin-inline-end: var(--sp-4);
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0;
+}
+
+.lib-file:hover .lib-file__move,
+.lib-file[data-open='true'] .lib-file__move {
+  opacity: 1;
+}
+
+.lib-file__move:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+/* ---- Library status line, selection and quick look -------------------- */
+/* The row's second line is about reading, not about the file: where he got to,
+   how many notes he left, when he last opened it. Never opened, no line. */
+
+.lib-file[data-selected='true'] {
+  background: var(--surface-hover);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.lib-file[data-selected='true'][data-open='true'] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.lib-file__meta:empty {
+  display: none;
+}
+
+.shell__side {
+  position: relative;
+}
+
+/* The quick look: an opaque card clear of the rail, one dismissal, and a
+   compact placeholder instead of an empty page. */
+.peek {
+  position: absolute;
+  z-index: var(--z-40);
+  inset-block-start: var(--sp-52);
+  inset-inline-start: var(--sp-70);
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-12);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: var(--r-14);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-pop);
+}
+
+.peek__name {
+  min-width: 0;
+  font-size: var(--fs-12-5);
+  font-weight: var(--fw-600);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peek__page {
+  /* A page-shaped box that keeps its size before the first page arrives, so
+     the card does not jump when the render lands. */
+  display: grid;
+  place-items: center;
+  width: 132px;
+  height: 187px;
+  margin-inline: auto;
+  border-radius: var(--r-8);
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+
+.peek__page > .lib-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top center;
+}
+
+.peek__placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-6);
+  padding: var(--sp-8);
+  border: var(--hairline) dashed var(--border-strong);
+  border-radius: var(--r-8);
+  color: var(--text-muted);
+  font-size: var(--fs-11-5);
+}
+
+.peek__placeholder svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--text-faint);
+}
+
+.peek__meta {
+  font-size: var(--fs-10-5);
+  color: var(--text-muted);
+}
+
+.peek__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-6);
+  padding-block-start: var(--sp-6);
+  border-block-start: var(--hairline) solid var(--border-subtle);
+}
+
+/* --------------------------------------------------------- the folder tree */
+
+/* Folders are places inside the app, drawn from one library_tree call. The
+   tree is a list of rows at their own depth; nothing here is a file. */
+.lib-tree {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: var(--sp-6) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lib-node {
+  position: relative;
+}
+
+.lib-folder__head {
+  position: relative;
+  padding-inline-end: var(--sp-4);
+}
+
+.lib-folder__head[draggable='true'] {
+  cursor: grab;
+}
+
+.lib-folder__head[data-selected='true'] {
+  background: var(--accent-soft);
+}
+
+/* Where a dragged folder or file would land. */
+.lib-folder__head[data-over='into'] {
+  background: var(--surface-hover);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Dropped between two siblings: a line where it will land. */
+.lib-folder__head[data-over='before']::after,
+.lib-folder__head[data-over='after']::after {
+  content: '';
+  position: absolute;
+  inset-inline: var(--sp-4);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.lib-folder__head[data-over='before']::after {
+  top: -1px;
+}
+
+.lib-folder__head[data-over='after']::after {
+  bottom: -1px;
+}
+
+.lib-folder__head--loose[data-over='true'] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.lib-folder__pick {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--sp-6) var(--sp-4);
+  border-radius: var(--r-8);
+  color: var(--text-primary);
+  font-size: var(--fs-11-5);
+  text-align: start;
+}
+
+.lib-folder__pick:hover {
+  background: var(--surface-hover);
+}
+
+.lib-folder__glyph {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.lib-folder__glyph .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lib-folder__glyph[data-colour='amber'] {
+  color: var(--folder-amber);
+}
+
+.lib-folder__glyph[data-colour='teal'] {
+  color: var(--folder-teal);
+}
+
+.lib-folder__glyph[data-colour='red'] {
+  color: var(--folder-red);
+}
+
+.lib-folder__glyph[data-colour='blue'] {
+  color: var(--folder-blue);
+}
+
+.lib-folder__glyph[data-colour='ink'] {
+  color: var(--folder-ink);
+}
+
+.lib-folder__fav {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  color: var(--folder-amber);
+}
+
+.lib-folder__fav .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.lib-folder__act[aria-expanded='true'] {
+  opacity: 1;
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+/* The folder's own menu: rename, favourite, colour, shape, delete. */
+.lib-menu {
+  position: absolute;
+  z-index: var(--z-12);
+  inset-inline: var(--sp-10) var(--sp-6);
+  top: calc(100% - var(--sp-2));
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-6);
+  border-radius: var(--r-10);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-panel);
+}
+
+.lib-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: 100%;
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--r-5);
+  color: var(--text-secondary);
+  font-size: var(--fs-11-5);
+  text-align: start;
+}
+
+.lib-menu__item:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.lib-menu__item .icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.lib-menu__item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lib-menu__item--danger {
+  color: var(--danger);
+}
+
+.lib-menu__item--danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.lib-menu__label {
+  padding: var(--sp-6) var(--sp-8) 0;
+  font-size: var(--fs-10-5);
+  color: var(--text-faint);
+}
+
+.lib-menu__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-8) var(--sp-4);
+}
+
+.lib-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-full);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--text-faint);
+}
+
+.lib-swatch[data-colour='amber'] {
+  background: var(--folder-amber);
+}
+
+.lib-swatch[data-colour='teal'] {
+  background: var(--folder-teal);
+}
+
+.lib-swatch[data-colour='red'] {
+  background: var(--folder-red);
+}
+
+.lib-swatch[data-colour='blue'] {
+  background: var(--folder-blue);
+}
+
+.lib-swatch[data-colour='ink'] {
+  background: var(--folder-ink);
+}
+
+.lib-swatch[data-active='true'] {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.lib-swatch--none {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.lib-swatch--none .icon {
+  width: 9px;
+  height: 9px;
+}
+
+.lib-shape {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-6);
+  border: var(--hairline) solid transparent;
+  color: var(--text-secondary);
+}
+
+.lib-shape:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.lib-shape[data-active='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.lib-shape .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Deleting a folder never deletes a handout, so the confirm says what happens
+   to what is inside before he agrees to it. */
+.lib-confirm {
+  margin: var(--sp-4) var(--sp-6) var(--sp-8);
+  padding: var(--sp-10);
+  border-radius: var(--r-10);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-card);
+}
+
+.lib-confirm__title {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-11-5);
+  font-weight: var(--fw-600);
+  color: var(--text-primary);
+}
+
+.lib-confirm__body {
+  margin: 0 0 var(--sp-10);
+  font-size: var(--fs-10-5);
+  line-height: var(--lh-1-45);
+  color: var(--text-secondary);
+}
+
+.lib-confirm__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-6);
+}
+
+.lib-list--nested {
+  padding: 0;
+}
+
+/* A nested folder's row already carries its indent, so the list adds none. */
+.lib-node .lib-list {
+  padding-inline-start: 0;
+}
+
+/* The two ways out of a delete, stacked: the safe one first and focused, the
+   one that takes files off the library beneath it in the danger colour. */
+.lib-confirm__choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  margin-block-end: var(--sp-6);
+}
+
+.lib-confirm__choice {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.lib-confirm__body--quiet {
+  margin: var(--sp-4) 0 0;
+  color: var(--text-faint);
+}
+
+/* The removed list in Settings: what he took out of the library, and the way
+   back. A row whose file is gone from disk stays visible and greyed, because a
+   list that quietly drops what it holds is worse than one that says so. */
+.settings__row--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-6);
+}
+
+.settings__empty {
+  margin: 0;
+  font-size: var(--fs-11-5);
+  color: var(--text-faint);
+}
+
+.removed-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.removed-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--r-8);
+  background: var(--surface-2);
+}
+
+.removed-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.removed-row__name {
+  font-size: var(--fs-11-5);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.removed-row__where {
+  font-size: var(--fs-10-5);
+  color: var(--text-faint);
+}
+
+.removed-row[data-missing='true'] {
+  opacity: 0.55;
+}
+
+.removed-row[data-missing='true'] .removed-row__where {
+  color: var(--warn-text);
+}
+
+.lib__head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+/* What the last pull from the handouts folder said: one plain line, under the
+   head, until the next one replaces it. */
+.lib__note {
+  margin: 0;
+  padding: 0 var(--sp-14) var(--sp-6);
+  font-size: var(--fs-10-5);
+  color: var(--text-faint);
+}
+
+/* ---- The folder in the cloud ----------------------------------------- */
+/* A cloud card carries a state badge and its own action, so the card is a box
+   rather than one button: the open area stays a button of its own, and a file
+   that is only in the cloud has nothing to open. Cards share a row, so the
+   badge and the action sit on the same line across them, whatever the name
+   length: the action is pushed to the card's floor. */
+
+.lib-cloud__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-inline-start: auto;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+
+.lib-cloud__meta,
+.lib-cloud__count {
+  margin: 0;
+  font-size: var(--fs-2xs);
+  color: var(--text-faint);
+}
+
+.lib-cloud__notice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.lib-cloud__notice .icon {
+  width: var(--sp-4);
+  height: var(--sp-4);
+  flex: 0 0 auto;
+}
+
+.lib-cloud__unlinked {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.library-screen__grid > li {
+  display: flex;
+}
+
+.lib-card--cloud {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+  transition: border-color var(--dur) var(--ease-out),
+    background var(--dur) var(--ease-out);
+}
+
+.lib-card--cloud[data-tone='cloud'] {
+  border-style: dashed;
+}
+
+.lib-card--cloud[data-tone='blocked'] {
+  opacity: 0.72;
+}
+
+.lib-card--cloud[data-open='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.lib-card__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.lib-card__open:disabled {
+  cursor: default;
+}
+
+.lib-card__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+}
+
+.lib-card__badge .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lib-card__badge[data-tone='cloud'] {
+  color: var(--accent-contrast);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.lib-card__badge[data-tone='blocked'] {
+  color: var(--text-faint);
+}
+
+/* A copy that is here but older than the file in Drive: it reads as work to do,
+   not as a file that is simply offline. */
+.lib-card__badge[data-tone='update'] {
+  color: var(--warn-text);
+  border-color: var(--warn-text);
+  background: var(--warn-soft);
+}
+
+.lib-card__action {
+  margin-block-start: auto;
+  justify-content: center;
+}
