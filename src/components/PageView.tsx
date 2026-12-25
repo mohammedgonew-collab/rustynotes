@@ -72,12 +72,16 @@ export interface PageViewProps {
     /** True when the box has several lines, so Enter types instead of saving. */
     multiline?: boolean;
     caret: number;
+    /** Which box this is, so the caret is put down again when he steps to another. */
+    focusKey?: number;
     value: string;
     busy: boolean;
   } | null;
   onEditChange: (value: string) => void;
   onEditCommit: () => void;
   onEditCancel: () => void;
+  /** Up on the first line or Down on the last leaves the box for the one above or below. */
+  onEditEdgeArrow?: (step: 'up' | 'down', caret: number) => void;
   inkColour: Rgb;
   inkWidth: number;
   coverArmed: boolean;
@@ -136,6 +140,7 @@ export function PageView({
   onEditChange,
   onEditCommit,
   onEditCancel,
+  onEditEdgeArrow,
   inkColour,
   inkWidth,
   coverArmed,
@@ -466,11 +471,13 @@ export function PageView({
           fontStyle={edit.fontStyle}
           multiline={edit.multiline ?? false}
           caret={edit.caret}
+          focusKey={edit.focusKey}
           value={edit.value}
           busy={edit.busy}
           onChange={onEditChange}
           onCommit={onEditCommit}
           onCancel={onEditCancel}
+          onEdgeArrow={onEditEdgeArrow}
         />
       )}
 

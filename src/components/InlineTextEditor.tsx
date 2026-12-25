@@ -1,4 +1,7 @@
 import { useEffect, useRef } from 'react';
+
+import { edgeArrow } from '../textnav';
+
 export interface InlineTextEditorProps {
   /** The run being edited, in pixels inside the page. */
   left: number;
@@ -22,11 +25,21 @@ export interface InlineTextEditorProps {
   patchColour: string | null;
   /** Where the caret starts inside the text, in characters. */
   caret: number;
+  /**
+   * Which box this is. The editor stays mounted while he steps from box to box, so
+   * this is what tells the caret effect to put the caret down again in the new one.
+   */
+  focusKey?: number;
   value: string;
   busy: boolean;
   onChange: (value: string) => void;
   onCommit: () => void;
   onCancel: () => void;
+  /**
+   * Up on the first line or Down on the last: a step out of the box, with the caret
+   * position it happened at. Anything else stays the field's own caret movement.
+   */
+  onEdgeArrow?: (step: 'up' | 'down', caret: number) => void;
 }
 
 /**
@@ -48,11 +61,13 @@ export function InlineTextEditor({
   multiline,
   patchColour,
   caret,
+  focusKey,
   value,
   busy,
   onChange,
   onCommit,
   onCancel,
+  onEdgeArrow,
 }: InlineTextEditorProps) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const boxHeight = Math.max(10, height);
@@ -67,7 +82,7 @@ export function InlineTextEditor({
       field.setSelectionRange(at, at);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [caret]);
+  }, [caret, focusKey]);
 
   /* The box follows the text, not the word that was there before it: a field the
      width of the old run clipped everything longer, so he was writing blind past
@@ -125,6 +140,17 @@ export function InlineTextEditor({
           if (event.key === 'Escape') {
             event.preventDefault();
             onCancel();
+          }
+          /* Up on the first line and Down on the last leave the box for the one above
+             or below it. Inside the line they are the field's own, so the caret moves
+             and the page stays where it is. */
+          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            const field = event.currentTarget;
+            const at = field.selectionStart ?? 0;
+            const step = edgeArrow(field.value, at, event.key);
+            if (!step) return;
+            event.preventDefault();
+            onEdgeArrow?.(step, at);
           }
         }}
         onBlur={() => onCommit()}

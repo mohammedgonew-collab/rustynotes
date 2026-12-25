@@ -87,6 +87,7 @@ import { cssFont, lineModel, pageColours, runSummary, sanitizeChars, splitLineEd
 import type { TextRun } from './textstyle';
 import { TextStyleBar } from './components/TextStyleBar';
 import type { TextSelection } from './selection';
+import { caretSpot, charAtX, neighbourWord } from './textnav';
 import { FavouritesBar } from './components/FavouritesBar';
 import { Sidebar } from './components/Sidebar';
 import { Tabs } from './components/Tabs';
@@ -331,17 +332,22 @@ export default function App() {
     /** The runs the editor covers, in order, with their share of the text. */
     runs: TextRun[];
     /** One entry per line of the box: its runs, its own text, and where it sits. */
-    bands: { runs: TextRun[]; value: string; rect: BBox }[];
+    bands: { runs: TextRun[]; value: string; rect: BBox; line: number }[];
     /** True when the box has more than one line, so Enter types instead of saving. */
     multiline: boolean;
     /** Where the caret starts, in characters of `value`. */
     caret: number;
+    /** Which box this is, so stepping to another one puts the caret down in it. */
+    serial: number;
     value: string;
     busy: boolean;
     error: string | null;
     /** The mode to go back to when the editor closes. */
     cameFrom: Mode;
   } | null>(null);
+  /* Counts the boxes opened, so the editor knows a new one was put in front of him
+     even when the caret happens to land at the same character as before. */
+  const editSerial = useRef(0);
   /* A refused edit is shown at the window edge, never over the page. */
   const editError = textEdit?.error ?? null;
   const [menu, setMenu] = useState<{
@@ -3480,27 +3486,35 @@ export default function App() {
 
   /* Open the inline editor on the words he selected or right-clicked. The
      character range comes from the backend's own page characters, so the two
-     sides agree on what a run is. */
-  const openTextEdit = useCallback(async () => {
-    if (!textSel) return;
+     sides agree on what a run is.
+
+     The box comes in as an argument rather than being read from `textSel`. A step
+     from one box to the next sets the selection and opens in the same tick, and the
+     state read back there is still the old box: passing the selection is what lets
+     the arrow land on the line it chose. `caretX`, when it is given, is the place on
+     the page the caret should keep, which is how a step up or down lands in its
+     column instead of at the start of the line. */
+  const openTextEditFor = useCallback(async (sel: TextSelection, caretX?: number | null) => {
+    if (sel.bands.length === 0) return;
     /* The guard, before the editor is built: a box that covers more than one line but
        was never dragged is a selection the pointer stretched. Editing it would plan a
        range per line for an all-or-nothing batch. It is cut back to the line under the
        pointer and he is told, rather than left with a box that refuses to write. */
-    if (textSel.bands.length > 1 && !boxDragged.current && boxAnchor.current != null) {
-      const line = lineBox(pageCache[textSel.page]?.words ?? [], textSel.page, boxAnchor.current);
+    if (sel.bands.length > 1 && !boxDragged.current && boxAnchor.current != null) {
+      const line = lineBox(pageCache[sel.page]?.words ?? [], sel.page, boxAnchor.current);
       if (line.bands.length === 1) {
         setTextSel(line);
         setFlash({ text: strings.editOneLineOnly, tone: 'ok' });
         return;
       }
     }
-    const words = pageCache[textSel.page]?.words ?? [];
-    const anchor = anchorOfSelection();
+    const words = pageCache[sel.page]?.words ?? [];
+    const firstBand = sel.bands[0];
+    const anchor = words[Math.min(firstBand.from, firstBand.to)] ?? null;
     if (!anchor) return;
     try {
-      const chars = await loadChars(textSel.page);
-      const range = charRange(chars, words, textSel);
+      const chars = await loadChars(sel.page);
+      const range = charRange(chars, words, sel);
       if (!range) {
         setFlash({ text: strings.editTextNoRange, tone: 'error' });
         return;
@@ -3510,11 +3524,11 @@ export default function App() {
       /* The editor holds the whole box: one entry per line it covers, each with its
          own runs and its own share of the text. Committing sends every line, so a box
          that is several lines is written as a box or not at all. */
-      const bands: { runs: TextRun[]; value: string; rect: BBox }[] = [];
+      const bands: { runs: TextRun[]; value: string; rect: BBox; line: number }[] = [];
       let caret = 0;
       let runRect: BBox | null = null;
-      for (const band of textSel.bands) {
-        const bandRange = charRanges(chars, words, { page: textSel.page, bands: [band] })[0];
+      for (const band of sel.bands) {
+        const bandRange = charRanges(chars, words, { page: sel.page, bands: [band] })[0];
         if (!bandRange) {
           setFlash({ text: strings.editTextNoRange, tone: 'error' });
           return;
@@ -3531,9 +3545,26 @@ export default function App() {
           return;
         }
         const before = model.runs.slice(0, primary).reduce((sum, run) => sum + run.text.length, 0);
-        const inModel = model.charAt.findIndex((index) => index >= bandRange.start);
-        const localCaret = Math.max(0, (inModel === -1 ? before : inModel) - before);
         const bandValue = bandRuns.map((run) => run.text).join('');
+        /* A caret that keeps its column: the page character nearest the x he was at,
+           found among the ones this band covers, so the caret lands in the same place
+           on the line above or below rather than at its first character. */
+        const wanted =
+          caretX != null && bands.length === 0
+            ? charAtX(
+                chars,
+                bandRuns[0].start,
+                bandRuns[bandRuns.length - 1].end,
+                caretX,
+              )
+            : null;
+        const inModel = wanted
+          ? model.charAt.indexOf(wanted.index) + (wanted.after ? 1 : 0)
+          : model.charAt.findIndex((index) => index >= bandRange.start);
+        const localCaret = Math.max(
+          0,
+          Math.min(bandValue.length, (inModel === -1 ? before : inModel) - before),
+        );
         const tail = chars.filter(
           (char) =>
             char.text !== '\r\n' &&
@@ -3555,7 +3586,7 @@ export default function App() {
           },
         );
         caret += bands.reduce((sum, entry) => sum + entry.value.length + 1, 0) + localCaret;
-        bands.push({ runs: bandRuns, value: bandValue, rect });
+        bands.push({ runs: bandRuns, value: bandValue, rect, line: band.line });
         runRect = runRect
           ? {
               x0: Math.min(runRect.x0, rect.x0),
@@ -3590,8 +3621,9 @@ export default function App() {
           ? lead.font_size
           : runRect.y1 - runRect.y0;
       const face = cssFont(lead?.font ?? 'Helvetica');
+      editSerial.current += 1;
       setTextEdit({
-        page: textSel.page,
+        page: sel.page,
         start: runs[0].start,
         end: runs[runs.length - 1].end,
         rect: runRect,
@@ -3603,6 +3635,7 @@ export default function App() {
         bands,
         multiline: bands.length > 1,
         caret,
+        serial: editSerial.current,
         value,
         busy: false,
         error: null,
@@ -3613,15 +3646,45 @@ export default function App() {
       setFlash({ text: String(reason), tone: 'error' });
     }
   }, [
-    anchorOfSelection,
     barAt,
     mode,
     pageCache,
-    selectedText,
+    loadChars,
     strings.editTextModeSwitch,
     strings.editTextNoRange,
-    textSel,
   ]);
+
+  /* The click path: the box he has selected is the one that opens. */
+  const openTextEdit = useCallback(async () => {
+    if (!textSel) return;
+    await openTextEditFor(textSel);
+  }, [openTextEditFor, textSel]);
+
+  /* A step out of the open box, from the arrows. The line above or below comes from
+     the page's own words, and the caret keeps the x it had. The top box of the page
+     has nothing above it and the bottom nothing below, and there the press does
+     nothing at all: the page does not turn under him. */
+  const stepTextEdit = useCallback(
+    async (step: 'up' | 'down', caret: number) => {
+      if (!textEdit || textEdit.busy) return;
+      const words = pageCache[textEdit.page]?.words ?? [];
+      if (words.length === 0) return;
+      try {
+        const chars = await loadChars(textEdit.page);
+        const spot = caretSpot(textEdit.bands, caret, chars);
+        if (!spot) return;
+        const next = neighbourWord(words, spot.line, step, spot.x);
+        if (next == null) return;
+        const selection = lineBox(words, textEdit.page, next);
+        if (selection.bands.length === 0) return;
+        setTextSel(selection);
+        await openTextEditFor(selection, spot.x);
+      } catch (reason) {
+        setFlash({ text: String(reason), tone: 'error' });
+      }
+    },
+    [loadChars, openTextEditFor, pageCache, textEdit],
+  );
 
 /* What a person calls a face, from the name the PDF records. A subset name carries a
    six-letter tag and a PostScript spelling; the short list is the handful of faces
@@ -5226,11 +5289,13 @@ const friendlyFontName = (base: string): string => {
                   fontWeight: textEdit.fontWeight,
                   fontStyle: textEdit.fontStyle,
                   caret: textEdit.caret,
+                  focusKey: textEdit.serial,
                   value: textEdit.value,
                   busy: textEdit.busy,
                 }
               : null
           }
+          onEditEdgeArrow={(step, caret) => void stepTextEdit(step, caret)}
           onEditChange={(value) => {
             const before = textEdit?.value.length ?? 0;
             setTextEdit((current) => (current ? { ...current, value } : current));

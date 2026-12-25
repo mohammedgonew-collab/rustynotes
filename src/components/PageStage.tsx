@@ -69,11 +69,15 @@ export interface PageStageProps {
     fontWeight: number;
     fontStyle: 'italic' | 'normal';
     caret: number;
+    /** Which box this is, so the caret is put down again when he steps to another. */
+    focusKey?: number;
     value: string;
     busy: boolean;
   } | null;
   onEditChange: (value: string) => void;
   onEditCommit: () => void;
+  /** Up on the first line or Down on the last leaves the box for the one above or below. */
+  onEditEdgeArrow?: (step: 'up' | 'down', caret: number) => void;
   onEditCancel: () => void;
   inkColour: Rgb;
   inkWidth: number;
@@ -150,6 +154,7 @@ export function PageStage({
   edit,
   onEditChange,
   onEditCommit,
+  onEditEdgeArrow,
   onEditCancel,
   inkColour,
   inkWidth,
@@ -485,6 +490,7 @@ export function PageStage({
                       edit={edit}
                       onEditChange={onEditChange}
                       onEditCommit={onEditCommit}
+                      onEditEdgeArrow={onEditEdgeArrow}
                       onEditCancel={onEditCancel}
                       inkColour={inkColour}
                       inkWidth={inkWidth}
