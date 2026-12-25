@@ -219,6 +219,24 @@ const holdBackspace = async (page, { holdMs, everyMs }) => {
   return keys;
 };
 
+/* Holding a key is not a wall-clock measurement. The key repeats for as long as the
+   condition it is meant to reach has not been reached, so a loaded machine presses more
+   times instead of proving less - which is how this test used to fail with "the key was
+   not held long enough to prove anything" while the product was fine. */
+const holdBackspaceUntil = async (page, done, limit = 40) => {
+  let keys = 0;
+  await page.keyboard.down('Backspace');
+  keys += 1;
+  while (keys < limit) {
+    if (await page.evaluate(done)) break;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await page.keyboard.down('Backspace');
+    keys += 1;
+  }
+  await page.keyboard.up('Backspace');
+  return keys;
+};
+
 test('two fast Backspaces both reach the page, and no band is drawn while editing', () =>
   withEditor(async (page) => {
     const before = await pageText(page);
@@ -255,14 +273,17 @@ test('Backspace then Enter before the write settles closes without losing the ch
     assert.equal(await page.$$eval('.text-sel', (bands) => bands.length), 0, 'the band came back after the commit');
   }));
 
-// Known flaky: it needs the key to be held long enough for the page to see several
-// repeats, and on a loaded machine the harness gives up with "the key was not held long
-// enough to prove anything". Not part of the CI gate; run it by hand.
+// The key is held until the line is empty, so the test proves the same thing on a quiet
+// machine and a loaded one; it used to count presses in a fixed 1.3s and fail on a slow
+// run without the product being wrong.
 test('holding Backspace to empty writes a few times, empties that word, and leaves the rest of the page alone', () =>
   withEditor(async (page) => {
     const before = await pageText(page);
     await clickWord(page, HEADING);
-    const keys = await holdBackspace(page, { holdMs: 1300, everyMs: 120 });
+    const keys = await holdBackspaceUntil(page, () => {
+      const field = document.querySelector('.inline-edit__input');
+      return !field || field.value === '';
+    });
     await page.waitForSelector(input, { hidden: true });
     await settle(page);
     const after = await pageText(page);
@@ -271,7 +292,7 @@ test('holding Backspace to empty writes a few times, empties that word, and leav
     const { edits, deletes, maxInFlight } = await snapshot(page);
     const writes = edits.length + deletes.length;
     assert.equal(deletes.length, 1, 'the last character was not taken off the page');
-    assert.ok(keys >= 10, `the key was not held long enough to prove anything: ${keys} presses`);
+    assert.ok(writes >= 2, `the hold wrote once, so it proved nothing: ${keys} presses, ${writes} writes`);
     assert.ok(writes <= 6, `${keys} presses wrote ${writes} times`);
     assert.equal(maxInFlight, 1, 'two writes were on the wire at once');
   }));
