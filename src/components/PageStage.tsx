@@ -37,6 +37,7 @@ export interface PageStageProps {
   onPageWidth: (width: number) => void;
   onWordClick: (page: number, word: Word | null) => void;
   onObjectClick?: (page: number, x: number, y: number) => void;
+  target?: 'text' | 'objects';
   onMarkerClick: (note: Note) => void;
   onOpen: () => void;
   onOpenRecent: (recent: RecentRow) => void;
@@ -124,6 +125,7 @@ export function PageStage({
   onPageWidth,
   onWordClick,
   onObjectClick,
+  target,
   onMarkerClick,
   onOpen,
   onOpenRecent,
@@ -500,6 +502,7 @@ export function PageStage({
                       wordPickArmed={wordPickArmed}
                       onWordClick={onWordClick}
                       onObjectClick={onObjectClick}
+                      target={target}
                       onMarkerClick={onMarkerClick}
                       onAddRect={onAddRect}
                       onAddImage={onAddImage}

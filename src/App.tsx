@@ -78,7 +78,7 @@ import { Palette } from './components/Palette';
 import { LibraryScreen } from './components/LibraryScreen';
 import { ContextMenu } from './components/ContextMenu';
 import type { MenuItem } from './components/ContextMenu';
-import { boxBetween, charRange, charRanges, deleteRanges, lineBox, selectionText, spaceWidthOf, wordsOfBand } from './selection';
+import { boxBetween, charRange, charRanges, deleteRanges, lineBox, selectionBands, selectionText, spaceWidthOf, wordsOfBand } from './selection';
 import { rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
@@ -87,6 +87,8 @@ import { cssFont, lineModel, pageColours, runSummary, sanitizeChars, splitLineEd
 import type { TextRun } from './textstyle';
 import { TextStyleBar } from './components/TextStyleBar';
 import type { TextSelection } from './selection';
+import { SelectionBar } from './components/SelectionBar';
+import type { SelectionAnchor } from './components/SelectionBar';
 import { caretSpot, charAtX, neighbourWord, textBoxInRange } from './textnav';
 import { FavouritesBar } from './components/FavouritesBar';
 import { Sidebar } from './components/Sidebar';
@@ -281,6 +283,11 @@ export default function App() {
   const [activeHit, setActiveHit] = useState(0);
   const [searchHit, setSearchHit] = useState<SearchHit | null>(null);
   const [tool, setTool] = useState<Tool>('select');
+  /* What a click on the page can find. Text mode selects words and ignores pictures
+     and shapes entirely; objects mode selects pictures and shapes and ignores words.
+     The two never mix, which is the rule he asked for: the Duplicate/Delete bar
+     belongs to objects mode and must not appear in text mode at all. */
+  const [target, setTarget] = useState<'text' | 'objects'>('text');
   const [penKind, setPenKind] = useState<PenKind>('pen');
   const [view, setView] = useState<'library' | 'document'>('library');
   const [libraryFiles, setLibraryFiles] = useState<RecentEntry[]>([]);
@@ -3337,6 +3344,27 @@ export default function App() {
     return words[Math.min(first.from, first.to)] ?? null;
   }, [pageCache, textSel]);
 
+  /* The band the bar must stay off, in page points: the union of the lines he selected,
+     with the page's own size so it can be turned into pixels against the page on screen. */
+  const selectionAnchor = useMemo((): SelectionAnchor | null => {
+    if (!textSel) return null;
+    const words = pageCache[textSel.page]?.words ?? [];
+    const size = doc?.pages?.[textSel.page];
+    if (!size) return null;
+    const bands = selectionBands(words, textSel);
+    if (bands.length === 0) return null;
+    const bbox = bands.reduce(
+      (box, band) => ({
+        x0: Math.min(box.x0, band.bbox.x0),
+        y0: Math.min(box.y0, band.bbox.y0),
+        x1: Math.max(box.x1, band.bbox.x1),
+        y1: Math.max(box.y1, band.bbox.y1),
+      }),
+      { ...bands[0].bbox },
+    );
+    return { page: textSel.page, bbox, pageWidth: size.width, pageHeight: size.height };
+  }, [doc, pageCache, textSel]);
+
   const noteFromSelection = useCallback(
     (kind: NoteKind) => {
       const anchor = anchorOfSelection();
@@ -4516,6 +4544,15 @@ const friendlyFontName = (base: string): string => {
          for anything longer than one line. */
       if (typing) return;
 
+      /* Shift+O switches what a click can find: words, or pictures and shapes. It is a
+         keyboard control until the rail carries a button for it, and it is the one
+         switch the two target modes have. */
+      if (event.shiftKey && event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        setTarget((current) => (current === 'objects' ? 'text' : 'objects'));
+        return;
+      }
+
       const rtl = strings.dir === 'rtl';
 
       switch (event.key) {
@@ -5280,6 +5317,8 @@ const friendlyFontName = (base: string): string => {
             recentColours={prefs.recentColours}
             activeSlot={prefs.activeSlot}
             spot={prefs.palette}
+            target={target}
+            onTarget={setTarget}
             coverArmed={mode === 'edit' && editOp === 'cover'}
             imageArmed={mode === 'edit' && editOp === 'image' && pendingImage !== null}
             onTool={(next) => {
@@ -5351,7 +5390,10 @@ const friendlyFontName = (base: string): string => {
           onRange={handleRange}
           onPageWidth={setPagePixelWidth}
           onWordClick={handleWordClick}
-          onObjectClick={(index, x, y) => void pickObject(index, x, y)}
+          target={target}
+          onObjectClick={
+            target === 'objects' ? (index, x, y) => void pickObject(index, x, y) : undefined
+          }
           onMarkerClick={handleMarkerClick}
           onOpen={() => void openFile()}
           onOpenRecent={(recent) => void openPath(recent.path)}
@@ -5416,14 +5458,22 @@ const friendlyFontName = (base: string): string => {
           selectedNoteId={selectedNoteId}
           hoveredNoteId={hoverNoteId}
           pictureBox={
-            picturesOpen && currentPicture
-              ? currentPicture.bbox
-              : objectSel && objectSel.page === page
-                ? objectSel.bbox
-                : null
+            target === 'objects'
+              ? picturesOpen && currentPicture
+                ? currentPicture.bbox
+                : objectSel && objectSel.page === page
+                  ? objectSel.bbox
+                  : null
+              : null
           }
           picturePage={
-            picturesOpen && currentPicture ? page : objectSel && objectSel.page === page ? page : null
+            target === 'objects'
+              ? picturesOpen && currentPicture
+                ? page
+                : objectSel && objectSel.page === page
+                  ? page
+                  : null
+              : null
           }
           elementStrip={elementStrip}
           onPictureMove={(dx, dy) => {
@@ -5604,15 +5654,7 @@ const friendlyFontName = (base: string): string => {
       ) : null}
 
       {textSel && barAt && mode !== 'edit' && (
-        <div
-          className="selbar"
-          role="toolbar"
-          aria-label={strings.selectionActions}
-          style={{
-            left: `${Math.max(8, Math.min(barAt.x, window.innerWidth - 300))}px`,
-            top: `${Math.min(barAt.y + 12, window.innerHeight - 60)}px`,
-          }}
-        >
+        <SelectionBar anchor={selectionAnchor} label={strings.selectionActions}>
           <button type="button" className="selbar__btn" onClick={copySelection}>
             {strings.copySelection}
           </button>
@@ -5666,7 +5708,7 @@ const friendlyFontName = (base: string): string => {
           >
             <Icon name="close" />
           </button>
-        </div>
+        </SelectionBar>
       )}
 
       {!study && (

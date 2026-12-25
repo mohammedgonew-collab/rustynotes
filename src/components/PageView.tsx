@@ -38,6 +38,7 @@ export interface PageViewProps {
   data: PageData | null;
   mode: Mode;
   tool: Tool;
+  target?: 'text' | 'objects';
   searchHit: SearchHit | null;
   selectedWord: Word | null;
   selectedNoteId: number | null;
@@ -120,6 +121,7 @@ export function PageView({
   data,
   mode,
   tool,
+  target = 'text',
   searchHit,
   selectedWord,
   selectedNoteId,
@@ -334,18 +336,23 @@ export function PageView({
           data-selecting={dragging.current ? 'true' : 'false'}
           onPointerDown={(event) => {
             if (event.button !== 0) return;
-            /* The word under the pointer wins. Only a click that lands on no word at
-               all asks the page's objects what is under it. This ran the other way
-               round for one build - the mode sent every click to the object picker
-               before the text was ever hit-tested - and text could not be selected at
-               all. The text hit-test is first, always. */
+            /* The target mode decides what a click can find, and nothing else does.
+               In objects mode the click goes to the page's objects and a word is
+               never hit-tested; in text mode the word under the pointer is found and
+               a click that lands on no word selects nothing - it does not fall
+               through to a picture. */
+            if (target === 'objects') {
+              const box = event.currentTarget.getBoundingClientRect();
+              const spot = screenToPdf(event.clientX - box.left, event.clientY - box.top, view);
+              onSelectClear();
+              onObjectClick?.(pageIndex, spot.x, spot.y);
+              return;
+            }
             const index = atPointer(event.clientX, event.clientY);
             pressedAt.current = { x: event.clientX, y: event.clientY };
             if (index == null) {
+              /* No word here. In text mode that is the end of it. */
               onSelectClear();
-              const box = event.currentTarget.getBoundingClientRect();
-              const spot = screenToPdf(event.clientX - box.left, event.clientY - box.top, view);
-              onObjectClick?.(pageIndex, spot.x, spot.y);
               return;
             }
 

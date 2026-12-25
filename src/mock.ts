@@ -1444,8 +1444,23 @@ export function createMockApi() {
 
     /* The object editor has no mock: in the browser build there is no engine to
        ask, so the list is empty and every edit says so. */
-    async pageObjects(_page: number): Promise<PageObject[]> {
-      return [];
+    async pageObjects(page: number): Promise<PageObject[]> {
+      /* What the fixture actually holds on this page, so Objects mode has something
+         real to select. The page's own drawing is an SVG, so the objects it reports
+         are the marks the data carries: the seeded picture and text box on page 1,
+         the seeded rectangle on page 0. Nothing is invented - a page with no marks
+         answers with no objects, which is what an unmarked page is. */
+      const objects: PageObject[] = [];
+      for (const rect of rects.filter((mark) => mark.page_index === page)) {
+        objects.push({ index: objects.length, kind: 'path', bbox: rect.bbox, refusal: null });
+      }
+      for (const image of images.filter((mark) => mark.page_index === page)) {
+        objects.push({ index: objects.length, kind: 'image', bbox: image.bbox, refusal: null });
+      }
+      for (const box of boxes.filter((mark) => mark.page_index === page)) {
+        objects.push({ index: objects.length, kind: 'text', bbox: box.bbox, refusal: null });
+      }
+      return objects;
     },
 
     async movePageObject(): Promise<PageObject[]> {

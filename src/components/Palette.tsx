@@ -20,6 +20,9 @@ export interface PaletteProps {
   spot: PaletteSpot | null;
   coverArmed: boolean;
   imageArmed: boolean;
+  /* What a click on the page can find: words, or pictures and shapes. */
+  target: 'text' | 'objects';
+  onTarget: (target: 'text' | 'objects') => void;
   onTool: (tool: Tool) => void;
   onKind: (kind: PenKind) => void;
   onColour: (hex: string) => void;
@@ -146,6 +149,8 @@ export function Palette({
   spot,
   coverArmed,
   imageArmed,
+  target,
+  onTarget,
   onTool,
   onKind,
   onColour,
@@ -376,6 +381,36 @@ export function Palette({
           <Icon name={entry.icon} />
         </button>
       ))}
+      {/* What a click can find. Text selects words and ignores pictures and shapes;
+          Objects selects pictures and shapes and ignores words. The Duplicate/Delete
+          bar belongs to Objects and cannot appear in Text. */}
+      <span className="rail-sep" aria-hidden="true" />
+      <button
+        type="button"
+        className="rail-btn rail-btn--target"
+        data-testid="target-text"
+        data-active={target === 'text'}
+        aria-pressed={target === 'text'}
+        aria-label="Select text only"
+        title="Text: clicks select words only"
+        onClick={() => onTarget('text')}
+      >
+        <Icon name="text" />
+        <span className="rail-btn__tag">Text</span>
+      </button>
+      <button
+        type="button"
+        className="rail-btn rail-btn--target"
+        data-testid="target-objects"
+        data-active={target === 'objects'}
+        aria-pressed={target === 'objects'}
+        aria-label="Select pictures and shapes only"
+        title="Objects: clicks select pictures and shapes only"
+        onClick={() => onTarget('objects')}
+      >
+        <Icon name="image" />
+        <span className="rail-btn__tag">Objects</span>
+      </button>
 
       <span className="palette__rule" aria-hidden="true" />
 
