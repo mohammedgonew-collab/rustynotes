@@ -746,7 +746,12 @@ export default function App() {
     async (page: number, box: BBox | null) => {
       const size = doc?.pages?.[page];
       const entry = pageCacheRef.current[page];
-      if (!box || !size || !entry || entry.status !== 'ready') {
+      /* A page that already carries a patched tile is re-rendered whole rather than
+         patched again: the cached picture is the page as it was before any patch, so a
+         second patch leaves the first patch's region showing the page as it was then.
+         That is how a second save on one line put the old text back on screen while the
+         file itself was right. */
+      if (!box || !size || !entry || entry.status !== 'ready' || entry.tile) {
         await loadPage(page, true);
         return;
       }
