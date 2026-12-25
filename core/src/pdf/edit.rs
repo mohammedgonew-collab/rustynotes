@@ -3813,7 +3813,30 @@ fn edit_on_doc(
     // a run in a smaller size - after the words it sits between, so a perfectly
     // ordinary line decoded as "difficult to determine, is since a" against the
     // page's "is difficult to determine, since a" and the edit refused.
-    let pieces = pieces_for_run(&matched, &stream, &blocks, &fonts, false)?;
+    /* A selection that ends with a space asks for that space to be replaced as well.
+       The piece has to cover it: left in place, the page keeps its own space code and
+       the caller's replacement puts the space it sent beside it, and a selection that
+       had one space comes back with two. */
+    let takes_trailing_space = page_text
+        .chars()
+        .skip(target.start)
+        .take(target.end - target.start)
+        .last()
+        .map_or(false, |c| c.is_whitespace());
+    let mut pieces = pieces_for_run(&matched, &stream, &blocks, &fonts, false)?;
+    if takes_trailing_space {
+        if let Some(last) = pieces.last_mut() {
+            let seg = &blocks[last.block].segments[last.segment];
+            if let Some(font) = fonts.get(&seg.font) {
+                let codes = seg.codes();
+                while last.code_end < codes.len()
+                    && matches!(font.to_unicode.get(&codes[last.code_end]), Some(' ') | Some('\u{a0}'))
+                {
+                    last.code_end += 1;
+                }
+            }
+        }
+    }
 
     let first = &pieces[0];
     let first_seg = &blocks[first.block].segments[first.segment];

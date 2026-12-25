@@ -99,3 +99,13 @@ fn a_shorter_replacement_keeps_the_space_after_it() {
     let chars = chars_after_edit("Rejoin", "Rejo", "six");
     assert_the_gap_survived(&chars);
 }
+
+/// The word and the space after it: the caller named the space, so the page's own space
+/// code goes with the word and the space in the new text takes its place. Left in place,
+/// the page keeps its space and the new text puts another beside it, and a selection that
+/// had one space comes back with two.
+#[test]
+fn a_request_that_names_the_space_does_not_add_a_second_one() {
+    let chars = chars_after_edit("Rejoin ", "Rejo ", "seven");
+    assert_the_gap_survived(&chars);
+}
