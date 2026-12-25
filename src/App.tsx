@@ -3979,32 +3979,26 @@ const friendlyFontName = (base: string): string => {
           font_base?: string;
           covered?: boolean;
         }[] = [];
-        /* Every range is sent against the page as it stands, in one call each, so
-           nothing has to be counted forward between writes. A write that changes a
-           word's length used to move every range after it, and a range counted
-           against the wrong characters writes over the wrong word. */
-        const writes = plan.calls.filter((call) => !call.remove);
-        const removals = plan.calls.filter((call) => call.remove);
-        if (writes.length > 0) {
-          const result = await api.editPageTextBatch(
-            box.page,
-            writes.map((call) => ({ start: call.start, end: call.end, new_text: call.text })),
-          );
+        /* One call per changed span, in page order. The ranges are counted forward
+           by exactly what the previous call added or took away, which is sound only
+           because the plan gives each span its own text: two words inside one TJ
+           share one operator in the stream, and the engine refuses two edits over
+           the same bytes, so a single call carrying several spans would be refused
+           on most real handouts. */
+        let shift = 0;
+        for (const call of plan.calls) {
+          const start = call.start + shift;
+          const end = call.end + shift;
+          if (call.remove) {
+            await api.deletePageText(box.page, [{ start, end }], false);
+            shift -= end - start;
+            continue;
+          }
+          const result = await api.editPageTextBatch(box.page, [
+            { start, end, new_text: call.text },
+          ]);
           reports.push(...((Array.isArray(result) ? result : [result]) as typeof reports));
-        }
-        if (removals.length > 0) {
-          /* The removals come after the writes in the plan, so each one is moved by
-             exactly what the writes in front of it added or took away. */
-          const ranges = removals.map((call) => {
-            let delta = 0;
-            for (const write of writes) {
-              if (write.start < call.start) {
-                delta += Array.from(write.text).length - (write.end - write.start);
-              }
-            }
-            return { start: call.start + delta, end: call.end + delta };
-          });
-          await api.deletePageText(box.page, ranges, false);
+          shift += Array.from(call.text).length - (end - start);
         }
         /* Where the page's own characters are now: `applyCalls` moves them by the
            same amounts the engine did, so the next keystroke is planned against the

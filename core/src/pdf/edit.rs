@@ -948,6 +948,15 @@ pub(crate) struct FontInfo {
     /// from the font's encoding instead. A page font like that can draw a new glyph
     /// but cannot name it, so an edit gives it a text map of its own.
     encoding_only: bool,
+    /// Codes whose `/ToUnicode` entry names more than one character - a ligature
+    /// standing for "fi", say. The map keeps the first character so the text layer
+    /// still reads, but such a code must never be chosen to draw that character: it
+    /// draws the whole ligature.
+    multi_char_codes: BTreeSet<u16>,
+    /// True when the font's `/Encoding` carries `/Differences`, which names glyphs
+    /// rather than characters. The codes are then not glyph numbers, and the
+    /// program's own cmap cannot be read as if they were.
+    has_differences: bool,
 }
 
 impl FontInfo {
@@ -1051,14 +1060,44 @@ impl FontInfo {
         if self.has_unicode_cmap(face) {
             return self.glyph_for(ch, code, face);
         }
-        self.gid_for_code(code, face)
+        /* No Unicode cmap, so the code itself has to draw the glyph. That is only
+           true when the codes really are the program's own: not for an encoding read
+           from the file instead of a `/ToUnicode`, not for a font whose `/Encoding`
+           names glyphs through `/Differences`, not for a composite font, and not for
+           a code the file gives no width for. */
+        if self.encoding_only || self.has_differences || self.two_byte {
+            return None;
+        }
+        if !self.widths.get(&code).map(|w| *w > 0.0).unwrap_or(false) {
+            return None;
+        }
+        /* Code 0 is .notdef by definition in every table that maps it. */
+        if code == 0 {
+            return None;
+        }
+        self.gid_for_code_strict(code, face)
     }
 
     /// The code that draws `ch`, or `None` when the font cannot be trusted for it.
     fn code_for(&self, ch: char, face: &ttf_parser::Face<'_>) -> Option<u16> {
-        let mut cands: Vec<u16> = self.to_unicode.iter().filter(|(_, u)| **u == ch).map(|(c, _)| *c).collect();
+        let mut cands: Vec<u16> = self
+            .to_unicode
+            .iter()
+            /* A code whose /ToUnicode entry names more than one character draws the
+               whole entry - an "fi" ligature, say - so it must never stand for the
+               one character the map keeps. */
+            .filter(|(code, u)| **u == ch && !self.multi_char_codes.contains(code))
+            .map(|(c, _)| *c)
+            .collect();
         cands.sort_unstable();
         cands.dedup();
+        /* Word spacing is applied to code 32 and to nothing else, and in a
+           /FirstChar 0 subset code 32 can be an ordinary letter. Choosing it for a
+           letter would move the line whenever Tw is set, so it is only ever used
+           for a space. */
+        if ch != ' ' && ch != '\u{a0}' {
+            cands.retain(|code| *code != 32);
+        }
         if ch == ' ' || ch == '\u{a0}' {
             let good: Vec<u16> = cands
                 .into_iter()
@@ -1083,8 +1122,15 @@ impl FontInfo {
             return Some(good[0]);
         }
         if good.len() > 1 {
+            /* Two codes for one character are only interchangeable when they draw the
+               same glyph and claim the same width; otherwise the answer would move the
+               line by a width nobody chose. */
             let first = self.glyph_for_candidate(ch, good[0], face);
-            if good.iter().all(|c| self.glyph_for_candidate(ch, *c, face) == first) {
+            let width = self.widths.get(&good[0]).copied();
+            if good
+                .iter()
+                .all(|c| self.glyph_for_candidate(ch, *c, face) == first && self.widths.get(c).copied() == width)
+            {
                 return Some(good[0]);
             }
         }
@@ -1117,6 +1163,24 @@ impl FontInfo {
         None
     }
 
+    /// Glyph index for a code, accepting only a real answer from the program's own
+    /// table. The identity guess `gid_for_code` falls back to is not allowed here:
+    /// a code nobody verified would draw a glyph nobody checked.
+    fn gid_for_code_strict(&self, code: u16, face: &ttf_parser::Face<'_>) -> Option<ttf_parser::GlyphId> {
+        let cmap = face.tables().cmap?;
+        for subtable in cmap.subtables {
+            if subtable.is_unicode() {
+                continue;
+            }
+            if let Some(g) = subtable.glyph_index(code as u32) {
+                if g.0 != 0 {
+                    return Some(g);
+                }
+            }
+        }
+        None
+    }
+
     /// Maps every character of `text` to a code, or names the first it cannot draw.
     fn plan(&self, text: &str) -> (Option<Vec<u16>>, Option<char>) {
         let Some(program) = &self.program else {
@@ -1136,9 +1200,13 @@ impl FontInfo {
     }
 }
 
-fn parse_to_unicode(data: &[u8]) -> BTreeMap<u16, char> {
+fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
     let text = String::from_utf8_lossy(data);
     let mut map = BTreeMap::new();
+    /* A destination that names more than one character is a ligature or a similar
+       many-to-one entry. The text layer keeps its first character, but the code is
+       remembered so that no edit ever picks it to draw that character. */
+    let mut multi: BTreeSet<u16> = BTreeSet::new();
     // A destination can name more than one character; the first one is what the
     // text layer can carry, so that is what is kept.
     let first_char = |value: u32| -> Option<char> {
@@ -1186,6 +1254,9 @@ fn parse_to_unicode(data: &[u8]) -> BTreeMap<u16, char> {
             if open == "beginbfchar" {
                 for pair in tokens.chunks(2) {
                     if let [Token2::Hex(src), Token2::Hex(dst)] = pair {
+                        if *dst > 0xFFFF {
+                            multi.insert(*src as u16);
+                        }
                         if let Some(ch) = first_char(*dst) {
                             map.insert(*src as u16, ch);
                         }
@@ -1205,7 +1276,11 @@ fn parse_to_unicode(data: &[u8]) -> BTreeMap<u16, char> {
                     match &tokens[i + 2] {
                         Token2::Hex(dst) => {
                             for (offset, code) in (lo..=hi).enumerate() {
-                                if let Some(ch) = char::from_u32(dst.wrapping_add(offset as u32)) {
+                                let value = dst.wrapping_add(offset as u32);
+                                if value > 0xFFFF {
+                                    multi.insert(code as u16);
+                                }
+                                if let Some(ch) = char::from_u32(value) {
                                     map.insert(code as u16, ch);
                                 }
                             }
@@ -1217,6 +1292,12 @@ fn parse_to_unicode(data: &[u8]) -> BTreeMap<u16, char> {
                             while j < tokens.len() {
                                 match &tokens[j] {
                                     Token2::Hex(dst) => {
+                                        if *dst > 0xFFFF {
+                                            let code = lo.wrapping_add(offset);
+                                            if code <= hi {
+                                                multi.insert(code as u16);
+                                            }
+                                        }
                                         if let Some(ch) = first_char(*dst) {
                                             let code = lo.wrapping_add(offset);
                                             if code <= hi {
@@ -1242,7 +1323,7 @@ fn parse_to_unicode(data: &[u8]) -> BTreeMap<u16, char> {
             rest = &after[end..];
         }
     }
-    map
+    (map, multi)
 }
 
 enum Token2 {
@@ -1410,8 +1491,15 @@ fn load_font(doc: &Document, resource: &str, dict: &Dictionary) -> FontInfo {
     };
     let two_byte = dict.get(b"DescendantFonts").is_ok();
     let codespace = codespace_of_font(doc, dict, two_byte);
+    let mut multi_char_codes: BTreeSet<u16> = BTreeSet::new();
     let mut to_unicode = match dict.get(b"ToUnicode") {
-        Ok(obj) => stream_bytes(doc, obj).map(|d| parse_to_unicode(&d)).unwrap_or_default(),
+        Ok(obj) => match stream_bytes(doc, obj).map(|d| parse_to_unicode(&d)) {
+            Some((map, multi)) => {
+                multi_char_codes = multi;
+                map
+            }
+            None => BTreeMap::new(),
+        },
         Err(_) => BTreeMap::new(),
     };
     /* A simple font with no `/ToUnicode` still names its characters through its
@@ -1523,6 +1611,12 @@ fn load_font(doc: &Document, resource: &str, dict: &Dictionary) -> FontInfo {
             }
         }
     }
+    /* `/Differences` names glyphs, not characters, so a font that carries it does not
+       have codes that are glyph numbers and its own cmap cannot be read as if it did. */
+    let has_differences = match dict.get(b"Encoding").map(|o| resolve(doc, o)) {
+        Ok(Object::Dictionary(enc)) => enc.get(b"Differences").is_ok(),
+        _ => false,
+    };
     let declared = declared_identity(doc, dict);
     let mut info = FontInfo {
         base,
@@ -1534,6 +1628,8 @@ fn load_font(doc: &Document, resource: &str, dict: &Dictionary) -> FontInfo {
         identity_codes: false,
         codespace,
         encoding_only,
+        multi_char_codes,
+        has_differences,
     };
     info.identity_codes = declared || check_identity(&info);
     info
@@ -5508,7 +5604,7 @@ mod tests {
         // range to the first character, and the text layer then disagrees with the
         // page, which is what blocked a whole deck.
         let data = b"begincmap 2 beginbfrange <01> <03> [<0041> <0042> <0043>] <10> <12> <0058> endbfrange endcmap";
-        let map = parse_to_unicode(data);
+        let (map, _multi) = parse_to_unicode(data);
         assert_eq!(map.get(&0x01), Some(&'A'));
         assert_eq!(map.get(&0x02), Some(&'B'));
         assert_eq!(map.get(&0x03), Some(&'C'));
@@ -5664,6 +5760,8 @@ mod width_tests {
             identity_codes: false,
             codespace: Codespace::OneByte,
             encoding_only: false,
+            multi_char_codes: BTreeSet::new(),
+            has_differences: false,
         }
     }
 
@@ -5679,6 +5777,8 @@ mod width_tests {
             identity_codes: false,
             codespace: Codespace::TwoByte,
             encoding_only: false,
+            multi_char_codes: BTreeSet::new(),
+            has_differences: false,
         }
     }
 
@@ -6196,6 +6296,8 @@ mod simple_font_face {
             identity_codes: false,
             codespace: Codespace::OneByte,
             encoding_only: false,
+            multi_char_codes: BTreeSet::new(),
+            has_differences: false,
         }
     }
 
@@ -6264,6 +6366,8 @@ mod mac_only_cmap {
             identity_codes: false,
             codespace: Codespace::OneByte,
             encoding_only: false,
+            multi_char_codes: BTreeSet::new(),
+            has_differences: false,
         }
     }
 
@@ -6299,4 +6403,67 @@ mod mac_only_cmap {
             );
         }
     }
+
+    /// A font built to order, so each rule can be tested on its own.
+    fn shaped(pairs: &[(u16, char)], multi: &[u16], differences: bool) -> FontInfo {
+        FontInfo {
+            base: "DAAAAA+LiberationSerif".to_string(),
+            two_byte: false,
+            to_unicode: pairs.iter().copied().collect(),
+            widths: pairs.iter().map(|(code, _)| (*code, 500.0)).collect(),
+            missing_width: 0.0,
+            program: Some(MAC_ONLY.to_vec()),
+            identity_codes: false,
+            codespace: Codespace::OneByte,
+            encoding_only: false,
+            multi_char_codes: multi.iter().copied().collect(),
+            has_differences: differences,
+        }
+    }
+
+    #[test]
+    fn a_ligature_entry_never_stands_for_its_first_character() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        /* Code 3 draws an "fi" ligature and its /ToUnicode keeps 'f' so the text
+           layer reads. Choosing it to draw an f would draw the whole ligature. */
+        let with_entry = shaped(&[(3, 'f'), (8, 'e')], &[], false);
+        assert_eq!(with_entry.code_for('f', &face), Some(3), "the code is otherwise usable");
+        let ligature = shaped(&[(3, 'f'), (8, 'e')], &[3], false);
+        assert_eq!(
+            ligature.code_for('f', &face),
+            None,
+            "a code whose entry names several characters must never draw one of them"
+        );
+    }
+
+    #[test]
+    fn a_code_the_file_gives_no_width_for_is_not_used() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let mut font = shaped(&[(8, 'e')], &[], false);
+        font.widths.clear();
+        assert_eq!(font.code_for('e', &face), None, "a code with no /Widths entry moves the line");
+    }
+
+    #[test]
+    fn code_32_is_only_ever_used_for_a_space() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        /* In a /FirstChar 0 subset code 32 can be an ordinary letter, and word
+           spacing is applied to code 32 and to nothing else. */
+        let letter_at_32 = shaped(&[(32, 'e')], &[], false);
+        assert_eq!(letter_at_32.code_for('e', &face), None);
+        let space_at_32 = shaped(&[(32, ' ')], &[], false);
+        assert_eq!(space_at_32.code_for(' ', &face), Some(32));
+    }
+
+    #[test]
+    fn a_font_with_differences_is_not_read_as_glyph_numbers() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let font = shaped(&[(8, 'e')], &[], true);
+        assert_eq!(
+            font.code_for('e', &face),
+            None,
+            "/Differences names glyphs, so the codes are not glyph numbers"
+        );
+    }
+
 }

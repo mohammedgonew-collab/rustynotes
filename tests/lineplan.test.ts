@@ -89,3 +89,40 @@ test('an untouched line sends nothing, and an emptied line is refused', () => {
   assert.equal(emptied.calls.length, 0);
   assert.equal(emptied.refusal, 'cannot empty');
 });
+
+test('the calls, applied one at a time with the shift, land on the right characters', () => {
+  /* The loop the app runs: each call goes out with its range moved by exactly what
+     the calls before it added or took away. The plan is what makes that sound, so
+     this test walks the page characters and checks what each call actually covered. */
+  const words = ['Rejoin', 'the', 'rest'];
+  const plan = splitLineEdit(line(words), 'Rejo the rast', 'cannot empty');
+  assert.equal(plan.calls.length, 2, 'two changed words are two calls');
+
+  let page = words.join('').split('');
+  let shift = 0;
+  const covered: string[] = [];
+  for (const call of plan.calls) {
+    const start = call.start + shift;
+    const end = call.end + shift;
+    covered.push(page.slice(start, end).join(''));
+    page = [...page.slice(0, start), ...Array.from(call.text), ...page.slice(end)];
+    shift += Array.from(call.text).length - (end - start);
+  }
+  assert.deepEqual(covered, ['Rejoin', 'rest'], 'each call covered the word it was planned for');
+  /* The fixture's page holds the words with no space characters between them, so
+     the new line on the page is the three words run together. */
+  assert.equal(page.join(''), 'Rejotherast', 'the page holds the new line, with no word written twice');
+});
+
+test('a joining backspace and a later edit do not land on each other', () => {
+  const words = ['Rejoin', 'the', 'rest'];
+  const plan = splitLineEdit(line(words), 'Rejointhe rst', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  /* The first call joins two words; everything after it moves by exactly that much. */
+  const writes = plan.calls.filter((call) => !call.remove);
+  const removals = plan.calls.filter((call) => call.remove);
+  assert.equal(writes.length, 1, 'the joined words are one write');
+  assert.equal(removals.length, 2, 'the two words it swallowed are removed');
+  assert.equal(writes[0].text, 'Rejointhe rst');
+  assert.ok(removals.every((call) => call.text === ''), 'a removal carries no text');
+});
