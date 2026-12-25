@@ -612,6 +612,8 @@ export interface UiStrings {
   /** Said once per drag when the box cannot take another line. */
   boxWidthNeedsLine: string;
   boxWidthNeedsFewer: string;
+  /** Said when Grow finds no free space to take. */
+  boxWidthNoRoom: string;
   /** Said when a drag finished and the words were written back. */
   boxWidthDone: string;
   boxWidthNothing: string;
@@ -1375,6 +1377,7 @@ const en: UiStrings = {
   boxWidthNeedsLine:
     'This box cannot take another line yet, so it will not go narrower than this.',
   boxWidthNeedsFewer: 'That would leave a line of this box empty, so the width stops here.',
+  boxWidthNoRoom: 'This box already reaches the edge of the page, so there is nothing to grow into',
   boxWidthDone: 'The box was re-flowed and the words written back',
   boxWidthNothing: 'Nothing was written: the page came back exactly as it was',
   editOneLineOnly: 'That box covered more than one line without a drag, so it was cut back to the line you pressed',
@@ -2147,6 +2150,7 @@ const ar: UiStrings = {
   boxWidthHandle: 'اسحب لتغيير العرض، والكلام هيتلف من جديد',
   boxWidthNeedsLine: 'الصندوق ده مش بياخد سطر جديد لسه، فمش هينفع يبقى أضيق من كده.',
   boxWidthNeedsFewer: 'كده هيفضل سطر فاضي في الصندوق، فالعرض بيقف هنا.',
+  boxWidthNoRoom: 'الصندوق ده واصل لآخر الصفحة خلاص، فمفيش مساحة يزيد فيها.',
   boxWidthDone: 'الكلام اتوزّع من جديد واتكتب مكانه',
   boxWidthNothing: 'مااتكتبش حاجة: الصفحة رجعت زي ما هي بالظبط',
   editOneLineOnly: 'الصندوق ده كان مغطي أكتر من سطر من غير سحب، فاتقصّر على السطر اللي ضغطت عليه',

@@ -80,7 +80,7 @@ import { LibraryScreen } from './components/LibraryScreen';
 import { ContextMenu } from './components/ContextMenu';
 import type { MenuItem } from './components/ContextMenu';
 import { boxBetween, charRange, charRanges, deleteRanges, lineBox, selectionBands, selectionText, spaceWidthOf, wordsOfBand } from './selection';
-import { rewrap } from './box';
+import { growPlan, growWidth, rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
@@ -3266,6 +3266,89 @@ export default function App() {
     [pageCache, strings.boxWidthNeedsFewer, strings.boxWidthNeedsLine, textSel],
   );
 
+  /* The write a width change makes, whichever way the width changed: every band that
+     still sits on a run is written back where it now sits, and a band the page has not
+     drawn yet is carried as a new line of the run above it. A drag and a Grow both end
+     here, so a box that grew is saved exactly as a box that was dragged is. */
+  const writeBoxWidth = useCallback(
+    (page: number, words: Word[], original: TextBand[], now: TextBand[]) => {
+      void (async () => {
+        try {
+          const chars = await loadChars(page);
+          /* A width that needs more lines than the box has is what the engine writes:
+             every band keeps its own run except the last, which carries the new lines as
+             text objects of its own. The bands that still sit on a run are measured
+             against the page as it is now, before anything is written. */
+          const extra = now.length - original.length;
+          const owned = extra > 0 ? original.length - 1 : now.length;
+          const after = charRanges(chars, words, { page, bands: now.slice(0, owned) });
+          const before = charRanges(chars, words, { page, bands: original });
+          if (after.length !== owned || before.length !== original.length) {
+            setFlash({ text: strings.editTextNoRange, tone: 'error' });
+            return;
+          }
+          const edits = now
+            .slice(0, owned)
+            .map((band, at) => ({
+              start: after[at].start,
+              end: after[at].end,
+              new_text: wordsOfBand(words, band).join(' '),
+              was: wordsOfBand(words, original[at]).join(' '),
+            }))
+            .filter((edit) => edit.new_text !== edit.was)
+            .map(({ start, end, new_text }) => ({ start, end, new_text }));
+          /* The new lines go first: they are addressed by the page's own character
+             indices, which only the text before them could move, and that text is
+             written second. */
+          let wroteLines = false;
+          if (extra > 0) {
+            const extraBands = now.slice(owned);
+            const lines = extraBands.map((band) => wordsOfBand(words, band).join(' '));
+            /* Which page characters draw each new line's words. The engine takes the
+               glyphs from those runs and from no other, so a line that carries a word
+               set in a second run keeps that run's font, size and codes. */
+            const spans = charRanges(chars, words, { page, bands: extraBands });
+            const sources: [number, number][][] = extraBands.map((_, at) => {
+              const span = spans[at];
+              return span ? [[span.start, span.end] as [number, number]] : [];
+            });
+            const carried = before[owned];
+            if (!carried) {
+              setFlash({ text: strings.editTextNoRange, tone: 'error' });
+              return;
+            }
+            const wrapped = await api.wrapPageLines(page, carried.start, carried.end, lines, sources);
+            wroteLines = wrapped.added.length > 0;
+            forgetChars(page);
+          }
+          if (edits.length === 0 && extra <= 0) return;
+          const written = edits.length > 0 ? await api.editPageTextBatch(page, edits) : [];
+          forgetChars(page);
+          await loadPage(page, true);
+          /* The engine answers with what it was asked to change and what it left. When
+             every range came back as the text it already had, nothing was written, and
+             saying "written back" would be the one thing a writer must never do. */
+          const reports = Array.isArray(written) ? written : [written];
+          const changed = wroteLines || reports.some((row) => row.old_text !== row.new_text);
+          setFlash({
+            text: changed ? strings.boxWidthDone : strings.boxWidthNothing,
+            tone: changed ? 'ok' : 'error',
+          });
+        } catch (reason) {
+          setFlash({ text: String(reason), tone: 'error' });
+        }
+      })();
+    },
+    [
+      forgetChars,
+      loadChars,
+      loadPage,
+      strings.boxWidthDone,
+      strings.boxWidthNothing,
+      strings.editTextNoRange,
+    ],
+  );
+
   const onBoxWidthRelease = useCallback(() => {
     const drag = boxDrag.current;
     boxDrag.current = null;
@@ -3276,74 +3359,102 @@ export default function App() {
       (band, at) => band.from !== original[at]?.from || band.to !== original[at]?.to,
     );
     if (!moved) return;
+    writeBoxWidth(textSel.page, drag.words, original, now);
+  }, [textSel, writeBoxWidth]);
+
+  /* Grow, pressed rather than dragged: the box takes the free space to its right and
+     the words after it come up into the room that makes. The width comes from the page
+     itself - the furthest its own text reaches, and the nearest text sharing the box's
+     lines - so a grown box stops where the page says the room stops instead of being
+     refused later for running past the edge.
+     Each line is written on its own: the page draws lines, so a line is what gets new
+     text, and a line the grow leaves with no words at all is deleted and the page below
+     it closed up. Nothing is written across a line break, which is the write the engine
+     cannot place. */
+  const growBox = useCallback(() => {
+    if (!textSel) return;
     const page = textSel.page;
+    const words = pageCache[page]?.words ?? [];
+    const bands = textSel.bands;
+    if (bands.length === 0 || words.length === 0) return;
+    const width = doc?.pages[page]?.width ?? 0;
+    const target = growWidth(words, bands, width);
+    const left = Math.min(...bands.map((band) => band.bbox?.x0 ?? 0));
+    const right = Math.max(...bands.map((band) => band.bbox?.x1 ?? 0));
+    if (target <= right - left + 0.5) {
+      setFlash({ text: strings.boxWidthNoRoom, tone: 'error' });
+      return;
+    }
+    const plan = growPlan(words, bands, target, spaceWidthOf(words, bands));
+    if (!plan) {
+      setFlash({ text: strings.boxWidthNoRoom, tone: 'error' });
+      return;
+    }
+    const texts = (members: number[]) =>
+      members
+        .map((index) => words[index]?.text ?? '')
+        .filter((text) => text !== '')
+        .join(' ');
+    const writes = plan.rows.map((row, at) => ({
+      band: { line: at, from: row[0] ?? 0, to: row[row.length - 1] ?? 0 },
+      was: texts(row),
+      now: texts(plan.lines[at] ?? []),
+    }));
+    if (!writes.some((write) => write.now !== write.was)) {
+      setFlash({ text: strings.boxWidthNothing, tone: 'error' });
+      return;
+    }
+    setTextSel({
+      page,
+      bands: plan.lines.map((members, at) => ({
+        line: at,
+        from: members[0] ?? 0,
+        to: members[members.length - 1] ?? 0,
+      })),
+    });
     void (async () => {
       try {
         const chars = await loadChars(page);
-        /* A width that needs more lines than the box has is what the engine writes:
-           every band keeps its own run except the last, which carries the new lines as
-           text objects of its own. The bands that still sit on a run are measured
-           against the page as it is now, before anything is written. */
-        const extra = now.length - original.length;
-        const owned = extra > 0 ? original.length - 1 : now.length;
-        const after = charRanges(chars, drag.words, { page, bands: now.slice(0, owned) });
-        const before = charRanges(chars, drag.words, { page, bands: original });
-        if (after.length !== owned || before.length !== original.length) {
+        const ranges = charRanges(chars, words, {
+          page,
+          bands: writes.map((write) => write.band),
+        });
+        if (ranges.length !== writes.length) {
           setFlash({ text: strings.editTextNoRange, tone: 'error' });
           return;
         }
-        const edits = now
-          .slice(0, owned)
-          .map((band, at) => ({
-            start: after[at].start,
-            end: after[at].end,
-            new_text: wordsOfBand(drag.words, band).join(' '),
-            was: wordsOfBand(drag.words, original[at]).join(' '),
-          }))
-          .filter((edit) => edit.new_text !== edit.was)
-          .map(({ start, end, new_text }) => ({ start, end, new_text }));
-        /* The new lines go first: they are addressed by the page's own character
-           indices, which only the text before them could move, and that text is
-           written second. */
-        let wroteLines = false;
-        if (extra > 0) {
-          const extraBands = now.slice(owned);
-          const lines = extraBands.map((band) => wordsOfBand(drag.words, band).join(' '));
-          /* Which page characters draw each new line's words. The engine takes the
-             glyphs from those runs and from no other, so a line that carries a word
-             set in a second run keeps that run's font, size and codes. */
-          const spans = charRanges(chars, drag.words, { page, bands: extraBands });
-          const sources: [number, number][][] = extraBands.map((_, at) => {
-            const span = spans[at];
-            return span ? [[span.start, span.end] as [number, number]] : [];
-          });
-          const carried = before[owned];
-          if (!carried) {
-            setFlash({ text: strings.editTextNoRange, tone: 'error' });
-            return;
-          }
-          const wrapped = await api.wrapPageLines(page, carried.start, carried.end, lines, sources);
-          wroteLines = wrapped.added.length > 0;
+        /* The lines that go away sit below the text that stays, so taking them out
+           first cannot move anything the writes below depend on. */
+        const gone = writes
+          .map((write, at) => ({ write, range: ranges[at] }))
+          .filter(({ write }) => write.now === '')
+          .map(({ range }) => ({ start: range.start, end: range.end }));
+        const kept = writes
+          .map((write, at) => ({ write, range: ranges[at] }))
+          .filter(({ write }) => write.now !== '' && write.now !== write.was)
+          .map(({ write, range }) => ({ start: range.start, end: range.end, new_text: write.now }));
+        if (gone.length > 0) {
+          await api.deletePageText(page, gone, true);
           forgetChars(page);
         }
-        if (edits.length === 0 && extra <= 0) return;
-        const written = edits.length > 0 ? await api.editPageTextBatch(page, edits) : [];
-        forgetChars(page);
+        let landed = false;
+        if (kept.length > 0) {
+          const written = await api.editPageTextBatch(page, kept);
+          const reports = Array.isArray(written) ? written : [written];
+          landed = reports.some((row) => row.old_text !== row.new_text);
+          forgetChars(page);
+        }
         await loadPage(page, true);
-        /* The engine answers with what it was asked to change and what it left. When
-           every range came back as the text it already had, nothing was written, and
-           saying "written back" would be the one thing a writer must never do. */
-        const reports = Array.isArray(written) ? written : [written];
-        const changed = wroteLines || reports.some((row) => row.old_text !== row.new_text);
+        const changed = landed || gone.length > 0;
         setFlash({
           text: changed ? strings.boxWidthDone : strings.boxWidthNothing,
           tone: changed ? 'ok' : 'error',
         });
       } catch (reason) {
-        setFlash({ text: String(reason), tone: 'error' });
+        setFlash({ text: refusalText(reason, strings), tone: 'error' });
       }
     })();
-  }, [forgetChars, loadChars, loadPage, strings.boxWidthDone, strings.editTextNoRange, textSel]);
+  }, [doc, forgetChars, loadChars, loadPage, pageCache, strings, textSel]);
 
   const selectExtend = useCallback((index: number, word: number) => {
     boxDragged.current = true;
@@ -5782,7 +5893,10 @@ const friendlyFontName = (base: string): string => {
           faces={faces}
           facesKnown={false}
           growth={prefs.boxGrowth}
-          onGrowth={(next) => setPrefs((current) => ({ ...current, boxGrowth: next }))}
+          onGrowth={(next) => {
+            setPrefs((current) => ({ ...current, boxGrowth: next }));
+            if (next === 'grow') growBox();
+          }}
           onAddText={() => {
             setMode('annotate');
             setTool('text');
@@ -5829,7 +5943,10 @@ const friendlyFontName = (base: string): string => {
                 type="button"
                 className="selbar__btn"
                 aria-pressed={prefs.boxGrowth === 'grow'}
-                onClick={() => setPrefs((current) => ({ ...current, boxGrowth: 'grow' }))}
+                onClick={() => {
+                  setPrefs((current) => ({ ...current, boxGrowth: 'grow' }));
+                  growBox();
+                }}
               >
                 {strings.boxGrow}
               </button>
