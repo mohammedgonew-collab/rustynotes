@@ -80,7 +80,7 @@ import { LibraryScreen } from './components/LibraryScreen';
 import { ContextMenu } from './components/ContextMenu';
 import type { MenuItem } from './components/ContextMenu';
 import { boxBetween, charRange, charRanges, deleteRanges, lineBox, selectionBands, selectionText, spaceWidthOf, wordsOfBand } from './selection';
-import { growPlan, growWidth, rewrap } from './box';
+import { growPlan, growWidth, pageLines, rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
@@ -3371,85 +3371,124 @@ export default function App() {
      text, and a line the grow leaves with no words at all is deleted and the page below
      it closed up. Nothing is written across a line break, which is the write the engine
      cannot place. */
+  /* Grow, pressed rather than dragged: the box takes the free space to its right and the
+     words after it come up into the room that makes. The width comes from the page, and
+     the engine has the last word on it: it measures the page's own type wider than the
+     page's word boxes do, so a line that looks like it has room can still be refused -
+     565.1pt measured by the engine against 516.7pt from the boxes, on the same line of a
+     real handout. A refusal writes nothing, so the answer to it is to put one word back
+     and ask again, which is exact rather than a guess.
+     The write goes first and the emptied line second: a line is only taken out once the
+     words that came up are known to be on the page, so a refusal can never leave a page
+     shorter with nothing written into the gap. */
   const growBox = useCallback(() => {
     if (!textSel) return;
     const page = textSel.page;
     const words = pageCache[page]?.words ?? [];
     const bands = textSel.bands;
     if (bands.length === 0 || words.length === 0) return;
-    const width = doc?.pages[page]?.width ?? 0;
-    const target = growWidth(words, bands, width);
+    const target = growWidth(words, bands, doc?.pages[page]?.width ?? 0);
     const left = Math.min(...bands.map((band) => band.bbox?.x0 ?? 0));
     const right = Math.max(...bands.map((band) => band.bbox?.x1 ?? 0));
     if (target <= right - left + 0.5) {
       setFlash({ text: strings.boxWidthNoRoom, tone: 'error' });
       return;
     }
-    const plan = growPlan(words, bands, target, spaceWidthOf(words, bands));
-    if (!plan) {
-      setFlash({ text: strings.boxWidthNoRoom, tone: 'error' });
-      return;
-    }
-    const texts = (members: number[]) =>
+    const space = spaceWidthOf(words, bands);
+    const lineText = (page: number, members: number[]) =>
       members
-        .map((index) => words[index]?.text ?? '')
+        .map((index) => (page === textSel.page ? words[index]?.text ?? '' : ''))
         .filter((text) => text !== '')
         .join(' ');
-    const writes = plan.rows.map((row, at) => ({
-      band: { line: at, from: row[0] ?? 0, to: row[row.length - 1] ?? 0 },
-      was: texts(row),
-      now: texts(plan.lines[at] ?? []),
-    }));
-    if (!writes.some((write) => write.now !== write.was)) {
-      setFlash({ text: strings.boxWidthNothing, tone: 'error' });
-      return;
-    }
-    setTextSel({
-      page,
-      bands: plan.lines.map((members, at) => ({
-        line: at,
-        from: members[0] ?? 0,
-        to: members[members.length - 1] ?? 0,
-      })),
-    });
+    const textsOf = (list: Word[], members: number[]) =>
+      members
+        .map((index) => list[index]?.text ?? '')
+        .filter((text) => text !== '')
+        .join(' ');
+    /* The words the first line took from the line below: the plan's first line holds the
+       box's own words and then what came up, so what came up is the rest. */
+    const takenOf = (plan: ReturnType<typeof growPlan>) => {
+      if (!plan) return [];
+      const own = new Set(plan.rows[0] ?? []);
+      return (plan.lines[0] ?? []).filter((index) => !own.has(index));
+    };
+    const writesOf = (plan: NonNullable<ReturnType<typeof growPlan>>) =>
+      plan.rows.map((row, at) => ({
+        band: { line: at, from: row[0] ?? 0, to: row[row.length - 1] ?? 0 },
+        was: lineText(textSel.page, row),
+        now: lineText(textSel.page, plan.lines[at] ?? []),
+      }));
     void (async () => {
       try {
         const chars = await loadChars(page);
-        const ranges = charRanges(chars, words, {
-          page,
-          bands: writes.map((write) => write.band),
-        });
-        if (ranges.length !== writes.length) {
-          setFlash({ text: strings.editTextNoRange, tone: 'error' });
+        let width = target;
+        let plan = growPlan(words, bands, width, space);
+        let taken = takenOf(plan);
+        let wrote = false;
+        while (plan && taken.length > 0) {
+          const writes = writesOf(plan);
+          const ranges = charRanges(chars, words, {
+            page,
+            bands: writes.map((write) => write.band),
+          });
+          if (ranges.length !== writes.length) {
+            setFlash({ text: strings.editTextNoRange, tone: 'error' });
+            return;
+          }
+          const kept = writes
+            .map((write, at) => ({ write, range: ranges[at] }))
+            .filter(({ write }) => write.now !== '' && write.now !== write.was)
+            .map(({ write, range }) => ({ start: range.start, end: range.end, new_text: write.now }));
+          if (kept.length === 0) break;
+          try {
+            await api.editPageTextBatch(page, kept);
+            wrote = true;
+            break;
+          } catch (reason) {
+            if (!String(reason).includes('no_room')) throw reason;
+            const last = words[taken[taken.length - 1] ?? -1];
+            width -= (last ? last.bbox.x1 - last.bbox.x0 : 0) + space;
+            plan = growPlan(words, bands, width, space);
+            taken = takenOf(plan);
+          }
+        }
+        if (!wrote) {
+          setFlash({ text: strings.boxWidthNoRoom, tone: 'error' });
           return;
         }
-        /* The lines that go away sit below the text that stays, so taking them out
-           first cannot move anything the writes below depend on. */
-        const gone = writes
-          .map((write, at) => ({ write, range: ranges[at] }))
-          .filter(({ write }) => write.now === '')
-          .map(({ range }) => ({ start: range.start, end: range.end }));
-        const kept = writes
-          .map((write, at) => ({ write, range: ranges[at] }))
-          .filter(({ write }) => write.now !== '' && write.now !== write.was)
-          .map(({ write, range }) => ({ start: range.start, end: range.end, new_text: write.now }));
-        if (gone.length > 0) {
-          await api.deletePageText(page, gone, true);
-          forgetChars(page);
+        if (plan) {
+          setTextSel({
+            page,
+            bands: plan.lines.map((members, at) => ({
+              line: at,
+              from: members[0] ?? 0,
+              to: members[members.length - 1] ?? 0,
+            })),
+          });
         }
-        let landed = false;
-        if (kept.length > 0) {
-          const written = await api.editPageTextBatch(page, kept);
-          const reports = Array.isArray(written) ? written : [written];
-          landed = reports.some((row) => row.old_text !== row.new_text);
+        /* The lines the grow emptied go last, addressed from the page as it is now: the
+           write above moved every character after it. */
+        const emptied = plan ? writesOf(plan).filter((write) => write.now === '' && write.was !== '') : [];
+        if (emptied.length > 0) {
+          forgetChars(page);
+          const freshChars = await loadChars(page);
+          const freshWords = (await api.pageWords(page)).words;
+          const freshLines = pageLines(freshWords);
+          const targets: { start: number; end: number }[] = [];
+          for (const write of emptied) {
+            const line = freshLines.find((members) => textsOf(freshWords, members) === write.was);
+            if (!line) continue;
+            const range = charRanges(freshChars, freshWords, {
+              page,
+              bands: [{ line: 0, from: line[0] ?? 0, to: line[line.length - 1] ?? 0 }],
+            })[0];
+            if (range) targets.push({ start: range.start, end: range.end });
+          }
+          if (targets.length > 0) await api.deletePageText(page, targets, true);
           forgetChars(page);
         }
         await loadPage(page, true);
-        const changed = landed || gone.length > 0;
-        setFlash({
-          text: changed ? strings.boxWidthDone : strings.boxWidthNothing,
-          tone: changed ? 'ok' : 'error',
-        });
+        setFlash({ text: strings.boxWidthDone, tone: 'ok' });
       } catch (reason) {
         setFlash({ text: refusalText(reason, strings), tone: 'error' });
       }
