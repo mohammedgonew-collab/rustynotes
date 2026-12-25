@@ -737,6 +737,29 @@ export function placeCalls(calls: EditCall[]): PlacedCall[] {
   });
 }
 
+/** One step of a plan, in the shape the engine's apply_plan takes. */
+export type PlanStep =
+  | { kind: 'delete'; ranges: Array<{ start: number; end: number }> }
+  | { kind: 'edit'; ranges: Array<{ start: number; end: number; new_text: string }> };
+
+/**
+ * The placed calls as one plan: a delete and the write that follows it are one
+ * action, and the engine applies them on a scratch copy and replaces the file once.
+ *
+ * The ranges are the placed ones, so each step is counted against the page as the
+ * steps before it left it - which is what applying them in order does.
+ */
+export function planSteps(calls: PlacedCall[]): PlanStep[] {
+  return calls.map((call) =>
+    call.remove
+      ? { kind: 'delete' as const, ranges: [{ start: call.start, end: call.end }] }
+      : {
+          kind: 'edit' as const,
+          ranges: [{ start: call.start, end: call.end, new_text: call.text }],
+        },
+  );
+}
+
 /* ------------------------------------------------------- writing a whole box */
 
 /** One line of the box being edited: its runs, its text, and where it sits. */

@@ -23,6 +23,7 @@ import type {
   ParkedReport,
   TabSwap,
   PptStatus,
+  StepReport,
 } from './bridge';
 import type {
   BBox,
@@ -1416,6 +1417,47 @@ export function createMockApi() {
         reports.push({ ...report, resized: true, moved: false, gap_shift: 0, covered: false });
       }
       if (reports.length === 0) throw 'nothing to write';
+      return reports;
+    },
+    /* The plan the app sends for a box save: a delete and the write after it, all or
+       nothing. Every step is checked before any of them is applied, which is the same
+       promise the engine keeps by working on a scratch copy. */
+    async applyPlan(
+      page: number,
+      steps: Array<
+        | { kind: 'delete'; ranges: Array<{ start: number; end: number }>; close_gap?: boolean }
+        | { kind: 'edit'; ranges: Array<{ start: number; end: number; new_text: string }> }
+      >,
+    ) {
+      const refuse = (globalThis as unknown as { __editRefuse?: string }).__editRefuse;
+      if (refuse) throw refuse;
+      const chars = await this.pageChars(page);
+      for (const step of steps) {
+        for (const range of step.ranges) {
+          if (step.kind === 'edit' && !(range as { new_text: string }).new_text.trim()) {
+            throw 'the new text is empty';
+          }
+          const covered = chars.filter(
+            (c) => c.index >= range.start && c.index < range.end && c.text !== '\r\n',
+          );
+          if (covered.length === 0) {
+            throw step.kind === 'edit' ? 'no document is open' : 'nothing to delete there';
+          }
+        }
+      }
+      const log = ((globalThis as unknown as { __planCalls?: unknown[] }).__planCalls ??= []);
+      log.push({ page, steps });
+      const reports: StepReport[] = [];
+      for (const step of steps) {
+        if (step.kind === 'delete') {
+          reports.push({
+            kind: 'deleted',
+            reports: (await this.deletePageText(page, step.ranges, step.close_gap ?? false)) as never,
+          });
+        } else {
+          reports.push({ kind: 'edited', reports: await this.editPageTextBatch(page, step.ranges) });
+        }
+      }
       return reports;
     },
     async deletePageText(page: number, ranges: { start: number; end: number }[], closeGap: boolean) {
