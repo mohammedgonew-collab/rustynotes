@@ -5614,10 +5614,11 @@ mod tests {
     }
 
     #[test]
-    fn to_unicode_keeps_the_first_character_of_a_ligature() {
+    fn to_unicode_keeps_the_first_character_of_a_ligature_and_marks_the_code() {
         let data = b"beginbfchar <01> <00660069> endbfchar";
-        let map = parse_to_unicode(data);
-        assert_eq!(map.get(&0x01), Some(&'f'));
+        let (map, multi) = parse_to_unicode(data);
+        assert_eq!(map.get(&0x01), Some(&'f'), "the text layer still reads the first character");
+        assert!(multi.contains(&0x01), "the code is marked so no edit draws it for that character");
     }
 
     #[test]
@@ -5661,8 +5662,9 @@ mod tests {
     #[test]
     fn to_unicode_parses_bfchar() {
         let cmap = b"begincmap\n1 beginbfchar\n<0006> <0020>\nendbfchar\nendcmap\n";
-        let map = parse_to_unicode(cmap);
+        let (map, multi) = parse_to_unicode(cmap);
         assert_eq!(map.get(&6), Some(&' '));
+        assert!(multi.is_empty(), "a one-character entry is not marked");
     }
 }
 
