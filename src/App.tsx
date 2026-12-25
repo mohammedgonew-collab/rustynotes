@@ -5737,7 +5737,12 @@ const friendlyFontName = (base: string): string => {
             const shrink = value.length < box.value.length;
             const clearing = deleting && shrink && value === '' && !box.staleRanges;
             setTextEdit({ ...box, value, clearing });
-            if (shrink && (value.trim() || clearing)) commitTextEdit(true, value);
+            /* Only a deletion is written as it happens. A shorter value is not a
+               deletion: replacing a whole word with one letter is shorter, and writing
+               that letter over the word mid-word left the old letters on the page with
+               the new text written around them. A replacement is composed and written
+               when he finishes it. */
+            if (deleting && shrink && (value.trim() || clearing)) commitTextEdit(true, value);
           }}
           onEditCommit={() => void commitTextEdit()}
           onEditCancel={() => void cancelTextEdit()}
