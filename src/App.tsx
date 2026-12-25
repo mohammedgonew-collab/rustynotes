@@ -3159,13 +3159,20 @@ export default function App() {
     void (async () => {
       try {
         const chars = await loadChars(page);
-        const after = charRanges(chars, drag.words, { page, bands: now });
+        /* A width that needs more lines than the box has is what the engine writes:
+           every band keeps its own run except the last, which carries the new lines as
+           text objects of its own. The bands that still sit on a run are measured
+           against the page as it is now, before anything is written. */
+        const extra = now.length - original.length;
+        const owned = extra > 0 ? original.length - 1 : now.length;
+        const after = charRanges(chars, drag.words, { page, bands: now.slice(0, owned) });
         const before = charRanges(chars, drag.words, { page, bands: original });
-        if (after.length !== now.length || before.length !== original.length) {
+        if (after.length !== owned || before.length !== original.length) {
           setFlash({ text: strings.editTextNoRange, tone: 'error' });
           return;
         }
         const edits = now
+          .slice(0, owned)
           .map((band, at) => ({
             start: after[at].start,
             end: after[at].end,
@@ -3174,15 +3181,39 @@ export default function App() {
           }))
           .filter((edit) => edit.new_text !== edit.was)
           .map(({ start, end, new_text }) => ({ start, end, new_text }));
-        if (edits.length === 0) return;
-        const written = await api.editPageTextBatch(page, edits);
+        /* The new lines go first: they are addressed by the page's own character
+           indices, which only the text before them could move, and that text is
+           written second. */
+        let wroteLines = false;
+        if (extra > 0) {
+          const extraBands = now.slice(owned);
+          const lines = extraBands.map((band) => wordsOfBand(drag.words, band).join(' '));
+          /* Which page characters draw each new line's words. The engine takes the
+             glyphs from those runs and from no other, so a line that carries a word
+             set in a second run keeps that run's font, size and codes. */
+          const spans = charRanges(chars, drag.words, { page, bands: extraBands });
+          const sources: [number, number][][] = extraBands.map((_, at) => {
+            const span = spans[at];
+            return span ? [[span.start, span.end] as [number, number]] : [];
+          });
+          const carried = before[owned];
+          if (!carried) {
+            setFlash({ text: strings.editTextNoRange, tone: 'error' });
+            return;
+          }
+          const wrapped = await api.wrapPageLines(page, carried.start, carried.end, lines, sources);
+          wroteLines = wrapped.added.length > 0;
+          forgetChars(page);
+        }
+        if (edits.length === 0 && extra <= 0) return;
+        const written = edits.length > 0 ? await api.editPageTextBatch(page, edits) : [];
         forgetChars(page);
         await loadPage(page, true);
         /* The engine answers with what it was asked to change and what it left. When
            every range came back as the text it already had, nothing was written, and
            saying "written back" would be the one thing a writer must never do. */
         const reports = Array.isArray(written) ? written : [written];
-        const changed = reports.some((row) => row.old_text !== row.new_text);
+        const changed = wroteLines || reports.some((row) => row.old_text !== row.new_text);
         setFlash({
           text: changed ? strings.boxWidthDone : strings.boxWidthNothing,
           tone: changed ? 'ok' : 'error',

@@ -21,6 +21,9 @@ export type TextBand = {
   width?: number;
   /** How the band takes new text: widen to the page edge, or wrap inside `width`. */
   growth?: 'grow' | 'wrap';
+  /** Where the band sits, when a wrap laid it out rather than the page: a line the page
+      has not drawn yet has no words at that height to measure. */
+  bbox?: { x0: number; y0: number; x1: number; y1: number };
 };
 
 /** A box on one page: one band per line it covers. */

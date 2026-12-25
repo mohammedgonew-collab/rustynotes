@@ -484,9 +484,9 @@ button.cluster__value:hover:not(:disabled) {
   min-height: 0;
   border-radius: var(--r-16);
   border: var(--hairline) solid var(--border-subtle);
+  /* The notes column is a sibling of the stage, never over it: there is no page
+     behind this surface to blur, so the tint alone is the whole material. */
   background: var(--surface-glass);
-  backdrop-filter: blur(22px) saturate(135%);
-  -webkit-backdrop-filter: blur(22px) saturate(135%);
   box-shadow: var(--shadow-panel), inset 0 1px 0 var(--border-inset);
   overflow: hidden;
 }
@@ -1961,8 +1961,6 @@ textarea.field {
   /* Opaque, not glass: results sit over a page full of words, and a snippet
      read through the handout behind it is not readable at all. */
   background: var(--surface-1);
-  backdrop-filter: blur(22px) saturate(135%);
-  -webkit-backdrop-filter: blur(22px) saturate(135%);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
   animation: sheet-in var(--dur) var(--ease-out);

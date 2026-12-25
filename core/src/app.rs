@@ -759,6 +759,30 @@ impl Session {
         Ok(reports)
     }
 
+    /// Rewrites one run into the lines a box wraps into.
+    ///
+    /// The run keeps the first line; every further line is written as its own text
+    /// object below it, on the page's own line pitch. All or nothing: a line that has
+    /// nowhere to go is refused and the document on disk is not touched.
+    pub fn wrap_page_lines(
+        &mut self,
+        page: usize,
+        start: usize,
+        end: usize,
+        lines: &[String],
+        sources: &[Vec<(usize, usize)>],
+    ) -> Result<(EditReport, Vec<edit::AddedLine>), AppError> {
+        if page >= self.page_count() {
+            return Err(AppError::PageOutOfRange(page));
+        }
+        self.editable()?;
+        let target = RunTarget { page_index: page, start, end };
+        let outcome =
+            edit::wrap_run_into_lines_from(self.doc.pdfium_document(), &self.path, target, lines, sources)?;
+        self.write_document(&outcome.bytes)?;
+        Ok((outcome.report, outcome.added))
+    }
+
     /// Puts new bytes of the document in place, behind the version store's gate.
     ///
     /// This is the one place a text edit reaches the disk. The file as it was is

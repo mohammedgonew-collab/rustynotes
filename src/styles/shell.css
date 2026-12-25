@@ -887,8 +887,7 @@
 /* The library panel hides on its own; the icon rail stays where it is and the
    document column takes the width back. */
 .shell__panel {
-  transition: width var(--dur-slow) var(--ease-out),
-    opacity var(--dur) var(--ease-out);
+  transition: opacity var(--dur) var(--ease-out);
 }
 
 .shell__side[data-panel='hidden'] .shell__panel {

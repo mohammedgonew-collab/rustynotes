@@ -1311,6 +1311,40 @@ export function createMockApi() {
         report,
       };
     },
+    async wrapPageLines(
+      page: number,
+      start: number,
+      end: number,
+      lines: string[],
+      _sources: [number, number][][] = [],
+    ) {
+      /* The mock writes the first line through the same path an edit takes and reports
+         the rest where the engine would put them: one page pitch (30.24pt) below. */
+      const refuse = (globalThis as unknown as { __editRefuse?: string }).__editRefuse;
+      if (refuse) throw refuse;
+      if (lines.length < 2) throw 'a wrap needs a line to put under the box';
+      const report = await this.editPageText(page, start, end, lines[0]);
+      const pitch = 30.24;
+      const added = lines.slice(1).map((text, at) => {
+        const baseline = report.rect_old[1] - pitch * (at + 1);
+        return {
+          text,
+          font: report.font,
+          fonts: [report.font],
+          font_size: report.font_size,
+          baseline,
+          rect: [report.rect_old[0], baseline - 3, report.rect_old[2], baseline + 10] as [
+            number,
+            number,
+            number,
+            number,
+          ],
+          used_fallback: report.used_fallback,
+          missing_char: null,
+        };
+      });
+      return { report, added };
+    },
     async editPageTextBatch(page: number, ranges: { start: number; end: number; new_text: string }[]) {
       /* A refusal the engine can hand back, for driving the error surface. */
       const refuse = (globalThis as unknown as { __editRefuse?: string }).__editRefuse;
