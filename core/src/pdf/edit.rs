@@ -1275,13 +1275,10 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
        remembered so that no edit ever picks it to draw that character. */
     let mut multi: BTreeSet<u16> = BTreeSet::new();
     // A destination can name more than one character; the first one is what the
-    // text layer can carry, so that is what is kept.
-    let first_char = |value: u32| -> Option<char> {
-        if value > 0xFFFF {
-            char::from_u32(value >> 16)
-        } else {
-            char::from_u32(value)
-        }
+    // text layer can carry, so that is what is kept. The units are UTF-16, so a
+    // destination of six bytes is three characters, not one number that overflowed.
+    let first_char = |hex: &str| -> Option<char> {
+        char::decode_utf16(hex_utf16(hex)).next().and_then(|r| r.ok())
     };
     for (open, close) in [("beginbfchar", "endbfchar"), ("beginbfrange", "endbfrange")] {
         let mut rest: &str = &text;
@@ -1297,8 +1294,9 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
                     '<' => current = Some(String::new()),
                     '>' => {
                         if let Some(hex) = current.take() {
-                            if let Ok(v) = u32::from_str_radix(hex.trim(), 16) {
-                                tokens.push(Token2::Hex(v));
+                            let hex = hex.trim().to_string();
+                            if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                                tokens.push(Token2::Hex(hex));
                             }
                         }
                     }
@@ -1321,11 +1319,12 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
             if open == "beginbfchar" {
                 for pair in tokens.chunks(2) {
                     if let [Token2::Hex(src), Token2::Hex(dst)] = pair {
-                        if *dst > 0xFFFF {
-                            multi.insert(*src as u16);
+                        let Some(code) = u32::from_str_radix(src, 16).ok() else { continue };
+                        if hex_utf16(dst).len() > 1 {
+                            multi.insert(code as u16);
                         }
-                        if let Some(ch) = first_char(*dst) {
-                            map.insert(*src as u16, ch);
+                        if let Some(ch) = first_char(dst) {
+                            map.insert(code as u16, ch);
                         }
                     }
                 }
@@ -1335,16 +1334,24 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
                 // as a run would map every code in the range to the same letter.
                 let mut i = 0usize;
                 while i + 2 < tokens.len() {
-                    let (Token2::Hex(lo), Token2::Hex(hi)) = (&tokens[i], &tokens[i + 1]) else {
+                    let (Token2::Hex(lo_hex), Token2::Hex(hi_hex)) = (&tokens[i], &tokens[i + 1]) else {
                         i += 1;
                         continue;
                     };
-                    let (lo, hi) = (*lo, *hi);
+                    let (Ok(lo), Ok(hi)) = (
+                        u32::from_str_radix(lo_hex, 16),
+                        u32::from_str_radix(hi_hex, 16),
+                    ) else {
+                        i += 1;
+                        continue;
+                    };
                     match &tokens[i + 2] {
                         Token2::Hex(dst) => {
+                            let start = hex_utf16(dst).first().copied().unwrap_or(0) as u32;
+                            let names_several = hex_utf16(dst).len() > 1;
                             for (offset, code) in (lo..=hi).enumerate() {
-                                let value = dst.wrapping_add(offset as u32);
-                                if value > 0xFFFF {
+                                let value = start.wrapping_add(offset as u32);
+                                if names_several {
                                     multi.insert(code as u16);
                                 }
                                 if let Some(ch) = char::from_u32(value) {
@@ -1359,13 +1366,13 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
                             while j < tokens.len() {
                                 match &tokens[j] {
                                     Token2::Hex(dst) => {
-                                        if *dst > 0xFFFF {
+                                        if hex_utf16(dst).len() > 1 {
                                             let code = lo.wrapping_add(offset);
                                             if code <= hi {
                                                 multi.insert(code as u16);
                                             }
                                         }
-                                        if let Some(ch) = first_char(*dst) {
+                                        if let Some(ch) = first_char(dst) {
                                             let code = lo.wrapping_add(offset);
                                             if code <= hi {
                                                 map.insert(code as u16, ch);
@@ -1393,8 +1400,25 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
     (map, multi)
 }
 
+/// The UTF-16 units a destination hex string names. `006600660069` is three
+/// characters; reading it as one number overflows and the entry is lost.
+fn hex_utf16(hex: &str) -> Vec<u16> {
+    let digits: Vec<u16> = hex
+        .trim()
+        .chars()
+        .filter_map(|c| c.to_digit(16).map(|d| d as u16))
+        .collect();
+    digits
+        .chunks(4)
+        .filter(|unit| unit.len() == 4)
+        .map(|unit| (unit[0] << 12) | (unit[1] << 8) | (unit[2] << 4) | unit[3])
+        .collect()
+}
+
 enum Token2 {
-    Hex(u32),
+    /// The hex string exactly as the file wrote it. A destination can name several
+    /// UTF-16 units - an "ffi" ligature is three - and a number cannot carry them.
+    Hex(String),
     Open,
     Close,
 }
@@ -5762,6 +5786,24 @@ mod tests {
         let (map, multi) = parse_to_unicode(data);
         assert_eq!(map.get(&0x01), Some(&'f'), "the text layer still reads the first character");
         assert!(multi.contains(&0x01), "the code is marked so no edit draws it for that character");
+    }
+
+    /// A three-character ligature is six bytes of UTF-16. Read as one number it
+    /// overflows a u32, the entry is dropped, and the code never reaches the set that
+    /// stops an edit from drawing it for the ligature's first letter. Two-character
+    /// ligatures fitted in a u32, which is why only the three-character ones broke.
+    #[test]
+    fn to_unicode_keeps_a_three_character_ligature_and_marks_its_code() {
+        let data = b"beginbfchar <03> <006600660069> <04> <00660069> endbfchar";
+        let (map, multi) = parse_to_unicode(data);
+        assert_eq!(
+            map.get(&0x03),
+            Some(&'f'),
+            "the ffi entry was dropped, so its code can be drawn for a plain f"
+        );
+        assert!(multi.contains(&0x03), "a three-character ligature must be marked multi");
+        assert_eq!(map.get(&0x04), Some(&'f'));
+        assert!(multi.contains(&0x04), "a two-character ligature must be marked multi");
     }
 
     #[test]
