@@ -21,7 +21,14 @@ const WANTED: &str = "Rejo the rest of the bowel so food continues as normal.";
 /// Edits `word` into `replacement` on a page whose gaps are space glyphs, and returns
 /// the page's characters as the reader gets them back.
 fn chars_after_edit(word: &str, replacement: &str, tag: &str) -> Vec<PageChar> {
-    let path = page_on_disk(tag, build_page(Some((LINE, 72.0, 660.0))));
+    chars_after_edit_on(LINE, word, replacement, tag)
+}
+
+/// The same, on a page whose line is given here: a page may carry two spaces where an
+/// ordinary one carries one, and the edit has to respect which of them the selection
+/// named.
+fn chars_after_edit_on(line: &str, word: &str, replacement: &str, tag: &str) -> Vec<PageChar> {
+    let path = page_on_disk(tag, build_page(Some((line, 72.0, 660.0))));
     let document = OpenDocument::open(&path).expect("open the page");
     let chars = edit::page_chars(document.pdfium_document(), 0).expect("page chars");
     /* The word as the page's characters spell it: one entry per character the reader
@@ -108,4 +115,48 @@ fn a_shorter_replacement_keeps_the_space_after_it() {
 fn a_request_that_names_the_space_does_not_add_a_second_one() {
     let chars = chars_after_edit("Rejoin ", "Rejo ", "seven");
     assert_the_gap_survived(&chars);
+}
+
+/// The gap between the edited word and the word after it, in points.
+///
+/// The text layer reports one space for any run of spaces, so the gap is the only thing
+/// that says whether a second space survived: it is measured between the box of the
+/// last letter and the box of the first letter after it.
+fn gap_after_the_edit(chars: &[PageChar]) -> f32 {
+    let at = (0..chars.len())
+        .find(|&i| {
+            i + 4 < chars.len()
+                && chars[i].text == "R"
+                && chars[i + 1].text == "e"
+                && chars[i + 2].text == "j"
+                && chars[i + 3].text == "o"
+        })
+        .expect("the edited word is on the page");
+    let after = chars[at + 4..]
+        .iter()
+        .find(|c| !c.text.trim().is_empty())
+        .expect("a word follows the edited one");
+    after.bbox[0] - chars[at + 3].bbox[2]
+}
+
+/// Two spaces after the word, and the selection names one of them: the other stays.
+///
+/// The piece covers the space codes the selection covers, not every space it can reach.
+/// A loop that ran on consumed a space the caller never named, and on a page that
+/// deliberately carries two that is a shorter gap than the page had.
+#[test]
+fn a_selection_naming_one_of_two_spaces_keeps_the_other() {
+    let one = chars_after_edit_on(LINE, "Rejoin ", "Rejo ", "one-space");
+    let two = chars_after_edit_on(
+        "Rejoin  the rest of the bowel so food continues as normal.",
+        "Rejoin ",
+        "Rejo ",
+        "two-spaces",
+    );
+    let single = gap_after_the_edit(&one);
+    let double = gap_after_the_edit(&two);
+    assert!(
+        double > single + 1.5,
+        "the space the selection did not name was taken too: one space leaves {single:.2} pt, two spaces leave {double:.2} pt"
+    );
 }

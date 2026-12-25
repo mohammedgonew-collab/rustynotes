@@ -3817,22 +3817,29 @@ fn edit_on_doc(
        The piece has to cover it: left in place, the page keeps its own space code and
        the caller's replacement puts the space it sent beside it, and a selection that
        had one space comes back with two. */
-    let takes_trailing_space = page_text
+    /* How many space codes the selection itself names at its end. One is the ordinary
+       case - "Rejoin " - and the piece covers exactly that many: a page that carries two
+       spaces there keeps the one the selection did not name, which is not the editor's
+       to take. */
+    let selected: Vec<char> = page_text
         .chars()
         .skip(target.start)
         .take(target.end - target.start)
-        .last()
-        .map_or(false, |c| c.is_whitespace());
+        .collect();
+    let named_trailing_spaces = selected.iter().rev().take_while(|c| c.is_whitespace()).count();
     let mut pieces = pieces_for_run(&matched, &stream, &blocks, &fonts, false)?;
-    if takes_trailing_space {
+    if named_trailing_spaces > 0 {
         if let Some(last) = pieces.last_mut() {
             let seg = &blocks[last.block].segments[last.segment];
             if let Some(font) = fonts.get(&seg.font) {
                 let codes = seg.codes();
-                while last.code_end < codes.len()
+                let mut taken = 0;
+                while taken < named_trailing_spaces
+                    && last.code_end < codes.len()
                     && matches!(font.to_unicode.get(&codes[last.code_end]), Some(' ') | Some('\u{a0}'))
                 {
                     last.code_end += 1;
+                    taken += 1;
                 }
             }
         }
