@@ -1023,6 +1023,37 @@ impl FontInfo {
         face.glyph_index(ch)
     }
 
+    /// True when the embedded program carries a subtable keyed by Unicode points.
+    ///
+    /// LibreOffice and Word write their subsets with a Macintosh cmap and nothing
+    /// else, so the program cannot be asked which glyph draws a character: every
+    /// answer is "none". The /ToUnicode map is then the only evidence about the
+    /// codes, and the program still answers about the code itself.
+    fn has_unicode_cmap(&self, face: &ttf_parser::Face<'_>) -> bool {
+        let Some(cmap) = face.tables().cmap else { return false };
+        let mut unicode = false;
+        for subtable in cmap.subtables {
+            if subtable.is_unicode() {
+                unicode = true;
+            }
+        }
+        unicode
+    }
+
+    /// The glyph a code draws, asked of the character when the program can answer
+    /// about characters and of the code when it cannot.
+    fn glyph_for_candidate(
+        &self,
+        ch: char,
+        code: u16,
+        face: &ttf_parser::Face<'_>,
+    ) -> Option<ttf_parser::GlyphId> {
+        if self.has_unicode_cmap(face) {
+            return self.glyph_for(ch, code, face);
+        }
+        self.gid_for_code(code, face)
+    }
+
     /// The code that draws `ch`, or `None` when the font cannot be trusted for it.
     fn code_for(&self, ch: char, face: &ttf_parser::Face<'_>) -> Option<u16> {
         let mut cands: Vec<u16> = self.to_unicode.iter().filter(|(_, u)| **u == ch).map(|(c, _)| *c).collect();
@@ -1032,7 +1063,7 @@ impl FontInfo {
             let good: Vec<u16> = cands
                 .into_iter()
                 .filter(|c| {
-                    self.glyph_for(ch, *c, face)
+                    self.glyph_for_candidate(ch, *c, face)
                         .and_then(|g| face.glyph_hor_advance(g))
                         .map(|a| a > 0)
                         .unwrap_or(false)
@@ -1042,14 +1073,18 @@ impl FontInfo {
         }
         let good: Vec<u16> = cands
             .into_iter()
-            .filter(|c| self.glyph_for(ch, *c, face).and_then(|g| face.glyph_bounding_box(g)).is_some())
+            .filter(|c| {
+                self.glyph_for_candidate(ch, *c, face)
+                    .and_then(|g| face.glyph_bounding_box(g))
+                    .is_some()
+            })
             .collect();
         if good.len() == 1 {
             return Some(good[0]);
         }
         if good.len() > 1 {
-            let first = self.glyph_for(ch, good[0], face);
-            if good.iter().all(|c| self.glyph_for(ch, *c, face) == first) {
+            let first = self.glyph_for_candidate(ch, good[0], face);
+            if good.iter().all(|c| self.glyph_for_candidate(ch, *c, face) == first) {
                 return Some(good[0]);
             }
         }
@@ -6178,5 +6213,90 @@ mod simple_font_face {
         let (codes, missing) = info.plan("A\u{4e2d}");
         assert_eq!(codes, None, "the program has no glyph for U+4E2D");
         assert_eq!(missing, Some('\u{4e2d}'));
+    }
+}
+
+/// A page whose font is a subset with a Macintosh cmap and nothing else, which is
+/// what LibreOffice and Word write and what every handout of ours carries.
+#[cfg(test)]
+mod mac_only_cmap {
+    use super::*;
+
+    /// The fixture: LiberationSerif cut down to one line, with its Unicode cmap
+    /// replaced by a Macintosh one whose codes are the glyph numbers.
+    const MAC_ONLY: &[u8] = include_bytes!("../../assets/LiberationSerif-MacOnly.ttf");
+
+    /// What /ToUnicode says in such a file: code -> the character it draws.
+    fn codes() -> Vec<(u16, char)> {
+        vec![
+            (1, ' '),
+            (2, '.'),
+            (3, 'R'),
+            (4, 'a'),
+            (5, 'b'),
+            (6, 'c'),
+            (7, 'd'),
+            (8, 'e'),
+            (9, 'f'),
+            (10, 'h'),
+            (11, 'i'),
+            (12, 'j'),
+            (13, 'l'),
+            (14, 'm'),
+            (15, 'n'),
+            (16, 'o'),
+            (17, 'r'),
+            (18, 's'),
+            (19, 't'),
+            (20, 'u'),
+            (21, 'w'),
+        ]
+    }
+
+    fn font() -> FontInfo {
+        FontInfo {
+            base: "DAAAAA+LiberationSerif".to_string(),
+            two_byte: false,
+            to_unicode: codes().into_iter().collect(),
+            widths: codes().into_iter().map(|(code, _)| (code, 500.0)).collect(),
+            missing_width: 0.0,
+            program: Some(MAC_ONLY.to_vec()),
+            identity_codes: false,
+            codespace: Codespace::OneByte,
+            encoding_only: false,
+        }
+    }
+
+    #[test]
+    fn a_subset_with_only_a_macintosh_cmap_keeps_the_code_it_already_has() {
+        let font = font();
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        /* The fixture must have no Unicode cmap, or this test proves nothing: it is
+           that absence that made every character of every handout unencodable. */
+        assert!(
+            face.glyph_index('e').is_none(),
+            "the fixture carries a Unicode cmap, so it is not the shape this test is about"
+        );
+        assert_eq!(font.code_for('e', &face), Some(8), "e is code 8 in this subset");
+        assert_eq!(font.code_for('R', &face), Some(3), "R is code 3 in this subset");
+        assert_eq!(font.code_for(' ', &face), Some(1), "the space is a real code here");
+        assert_eq!(
+            font.code_for('z', &face),
+            None,
+            "a character the subset does not carry has no code, and must not be guessed"
+        );
+    }
+
+    #[test]
+    fn the_whole_line_of_the_handout_resolves_to_its_own_codes() {
+        let font = font();
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let line = "Rejoin the rest of the bowel so food continues as normal.";
+        for ch in line.chars() {
+            assert!(
+                font.code_for(ch, &face).is_some(),
+                "{ch:?} resolved to no code, so the line would fall back to a substitute face"
+            );
+        }
     }
 }
