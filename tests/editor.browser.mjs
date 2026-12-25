@@ -293,3 +293,45 @@ test('holding Backspace on a line of words stops with the page matching the buff
     const { maxInFlight } = await snapshot(page);
     assert.equal(maxInFlight, 1, 'two writes were on the wire at once');
   }));
+
+/* The box of one word, in client coordinates, from the page's own word map. */
+const wordBox = (page, text) => page.evaluate(async (wanted) => {
+  const { api } = await import('/src/bridge.ts');
+  const report = await api.pageWords(0);
+  const word = report.words.find((entry) => entry.text === wanted);
+  if (!word) throw new Error(`no word ${wanted} on the page`);
+  const image = document.querySelector('.page__img');
+  const box = image.getBoundingClientRect();
+  const scale = box.width / report.width;
+  return {
+    right: box.left + word.bbox.x1 * scale,
+    midY: box.top + (report.height - (word.bbox.y0 + word.bbox.y1) / 2) * scale,
+  };
+}, text);
+
+test('a click on the text just written lands on it, not on the word it replaced', () =>
+  withEditor(async (page) => {
+    const before = await wordBox(page, HEADING);
+    await clickWord(page, HEADING);
+    await page.$eval(input, (field) => field.setSelectionRange(field.value.length, field.value.length));
+    await page.keyboard.type('XY');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector(input, { hidden: true, timeout: 8000 });
+    await settle(page);
+
+    /* The page's own word map now says the word is two characters longer. */
+    const after = await wordBox(page, `${HEADING}XY`);
+    assert.ok(
+      after.right > before.right + 4,
+      `the written word is not wider than the one it replaced (${before.right} -> ${after.right})`,
+    );
+
+    /* A point inside the new text, past where the old word ended. */
+    const at = { x: (before.right + after.right) / 2, y: before.midY };
+    await page.mouse.click(at.x, at.y);
+    await page.mouse.click(at.x, at.y);
+    await page.waitForFunction((selector) => document.activeElement?.matches(selector), { timeout: 5000 }, input);
+    const value = await page.$eval(input, (field) => field.value);
+    assert.ok(value.includes(`${HEADING}XY`), `the click opened "${value}", not the text that is there now`);
+    await page.keyboard.press('Escape');
+  }));

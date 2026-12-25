@@ -18,9 +18,10 @@ export interface InlineTextEditorProps {
   multiline: boolean;
   /**
    * The page's own colour behind the box, sampled from the page image, or null when
-   * that paper is not one flat colour. Null draws no patch at all: the old glyphs
-   * stay visible under the editor, which is a smaller wrong than a patch of the
-   * wrong colour or a patch that spills past the box.
+   * nothing on that page names a colour. Null still draws the patch, in the theme's
+   * paper white: a patch of the wrong colour is a rectangle he can see past, and no
+   * patch at all is the line drawn twice on its own baseline, which is the fault the
+   * editor exists to avoid.
    */
   patchColour: string | null;
   /** Where the caret starts inside the text, in characters. */
@@ -110,13 +111,11 @@ export function InlineTextEditor({
         height: `${boxHeight}px`,
       }}
     >
-      {patchColour ? (
-        <span
-          className="inline-edit__patch"
-          aria-hidden="true"
-          style={{ background: patchColour }}
-        />
-      ) : null}
+      <span
+        className="inline-edit__patch"
+        aria-hidden="true"
+        style={patchColour ? { background: patchColour } : undefined}
+      />
       <textarea
         ref={inputRef}
         rows={1}

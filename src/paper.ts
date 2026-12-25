@@ -59,44 +59,53 @@ export function paperAround(
   if (ring.length < 32) return null;
 
   /* The commonest exact colour: a flat fill repeats exactly, a gradient does not. */
-  const counts = new Map<number, number>();
-  for (const [r, g, b] of ring) {
-    const key = (r << 16) | (g << 8) | b;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  let mode = 0;
-  let best = 0;
-  for (const [key, count] of counts) {
-    if (count > best) {
-      best = count;
-      mode = key;
+  const commonest = (samples: [number, number, number][]) => {
+    const counts = new Map<number, number>();
+    for (const [r, g, b] of samples) {
+      const key = (r << 16) | (g << 8) | b;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let mode = 0;
+    let best = 0;
+    for (const [key, count] of counts) {
+      if (count > best) {
+        best = count;
+        mode = key;
+      }
+    }
+    return { mode, best };
+  };
+
+  let { mode, best } = commonest(ring);
+  let from = ring.length;
+
+  /* A ring that is not one flat colour is not an answer by itself. Two to six pixels
+     outside a line's box is the descender of the line above on a page whose lines sit
+     close together, so one dark pixel there used to refuse a patch and leave the old
+     glyphs showing under the editor. The box's own inside answers the same question
+     and the ink cannot veto it: antialiased glyphs are many colours, the paper behind
+     them is one. */
+  if (best * 100 < from * 98) {
+    const inner: [number, number, number][] = [];
+    for (let y = top + 2; y < bottom - 2; y += 1) {
+      for (let x = left + 2; x < right - 2; x += 1) {
+        const pixel = at(x, y);
+        if (pixel) inner.push(pixel);
+      }
+    }
+    if (inner.length >= 16) {
+      ({ mode, best } = commonest(inner));
+      from = inner.length;
     }
   }
-  if (best * 100 < ring.length * 98) return null;
+
+  /* Whatever it was read from, the colour has to be a real share of it. A picture or
+     a filled shape has no paper to name, and a patch there would be a lie. */
+  if (from === 0 || best * 100 < from * 20) return null;
 
   const mr = (mode >> 16) & 0xff;
   const mg = (mode >> 8) & 0xff;
   const mb = mode & 0xff;
-  const close = ([r, g, b]: [number, number, number]) =>
-    Math.abs(r - mr) <= 8 && Math.abs(g - mg) <= 8 && Math.abs(b - mb) <= 8;
-  if (!ring.every(close)) return null;
-
-  /* Inside the box some of it is the paper and the rest is the ink about to be
-     covered. If almost none of it is the paper, the box is not text on paper - a
-     picture, a filled shape - and a patch would be a lie. A fifth is enough to tell
-     the two apart without failing on a bold line that is mostly ink. */
-  let inside = 0;
-  let matching = 0;
-  for (let y = top + 2; y < bottom - 2; y += 1) {
-    for (let x = left + 2; x < right - 2; x += 1) {
-      const pixel = at(x, y);
-      if (!pixel) continue;
-      inside += 1;
-      if (close(pixel)) matching += 1;
-    }
-  }
-  if (inside > 0 && matching * 100 < inside * 20) return null;
-
   const hex = (value: number) => value.toString(16).padStart(2, '0');
   return `#${hex(mr)}${hex(mg)}${hex(mb)}`;
 }
