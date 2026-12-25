@@ -769,6 +769,11 @@ export default function App() {
       try {
         const url = await api.pageTileUrl(page, width, x, y, tileWidth, tileHeight);
         if (!url) throw new Error('no tile');
+        /* The picture and the words are the same page, so they are read together. The
+           words are what a click resolves against: left at the pre-edit ones, the next
+           click lands on the word that used to be there, and the text he just wrote
+           cannot be edited. */
+        const words = await api.pageWords(page).catch(() => null);
         setPageCache((cache) => {
           const current = cache[page];
           if (!current) return cache;
@@ -776,6 +781,7 @@ export default function App() {
             ...cache,
             [page]: {
               ...current,
+              ...(words ? { words: words.words, hasTextLayer: words.has_text_layer } : {}),
               tile: {
                 url,
                 left: (x / width) * 100,
