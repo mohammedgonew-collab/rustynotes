@@ -1,6 +1,6 @@
 [package]
 name = "rustynotes"
-version = "0.1.54"
+version = "0.1.55"
 description = "RustyNotes - a PDF annotator for lecture handouts"
 authors = ["RustyNotes"]
 edition = "2021"
