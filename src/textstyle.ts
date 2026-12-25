@@ -413,47 +413,80 @@ export function splitLineEdit(runs: TextRun[], newText: string, cannotEmpty: str
   if (newText === oldText) return { calls: [], refusal: null };
   if (newText.trim() === '') return { calls: [], refusal: cannotEmpty };
 
-  let prefix = 0;
-  while (prefix < oldText.length && prefix < newText.length && oldText[prefix] === newText[prefix]) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (
-    suffix < oldText.length - prefix &&
-    suffix < newText.length - prefix &&
-    oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-  const inserted = newText.slice(prefix, newText.length - suffix);
-  const changeEnd = oldText.length - suffix;
+  const spans = runs.flatMap((run) => run.spans);
+  if (spans.length === 0) return { calls: [], refusal: null };
+  const oldWords = spans.map((span) => span.text);
+  const newWords = newText.split(/\s+/).filter((word) => word.length > 0);
 
-  const calls: EditCall[] = [];
-  let cursor = 0;
-  let placed = false;
-  for (const run of runs) {
-    for (const span of run.spans) {
-      const from = cursor;
-      const to = cursor + span.text.length;
-      cursor = to + (span.spaceAfter ? 1 : 0);
-      /* An insertion exactly at a word's boundary touches that word: without this,
-         typing at the very end of a line would be dropped on the floor. */
-      const atBoundary = inserted.length > 0 && !placed && from <= prefix && to >= prefix;
-      const overlaps = (from < changeEnd && to > prefix) || atBoundary;
-      if (!overlaps) continue;
-      const keepLeft = span.text.slice(0, Math.max(0, prefix - from));
-      const keepRight = span.text.slice(Math.max(0, changeEnd - from));
-      const next = keepLeft + (placed ? '' : inserted) + keepRight;
-      placed = true;
-      if (next === span.text) continue;
+  /* The same number of words on both sides: the line was edited word by word, so
+     each word is compared with the word in its own place. Every call then carries
+     that word's own text, which is the only shape in which a range and the text
+     sent for it have the same meaning. */
+  if (oldWords.length === newWords.length) {
+    const calls: EditCall[] = [];
+    for (let at = 0; at < oldWords.length; at += 1) {
+      if (oldWords[at] === newWords[at]) continue;
       calls.push({
-        start: span.start,
-        end: span.end,
-        text: next,
-        oldText: span.text,
-        remove: next.length === 0,
+        start: spans[at].start,
+        end: spans[at].end,
+        text: newWords[at],
+        oldText: oldWords[at],
+        remove: newWords[at].length === 0,
       });
     }
+    return { calls, refusal: null };
+  }
+
+  /* A different number of words: a space was typed or deleted, or a word was
+     inserted. Align the two lists at both ends - the words that did not change are
+     the same words in the same order - so the difference is one stretch in the
+     middle. The stretch is written into the first span it covers, and the spans
+     after it are removed, which is what the page has to do to change the number of
+     words on a line. */
+  let head = 0;
+  while (head < oldWords.length && head < newWords.length && oldWords[head] === newWords[head]) {
+    head += 1;
+  }
+  let tail = 0;
+  while (
+    tail < oldWords.length - head &&
+    tail < newWords.length - head &&
+    oldWords[oldWords.length - 1 - tail] === newWords[newWords.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  const oldEnd = oldWords.length - tail;
+  const newEnd = newWords.length - tail;
+  const replacement = newWords.slice(head, newEnd).join(' ');
+
+  const calls: EditCall[] = [];
+  /* Nothing to remove on the old side: this is a pure insertion, so it is written
+     into the word before it (or the first word when it goes at the front). */
+  const insertOnly = oldEnd <= head;
+  const firstAt = insertOnly && head > 0 ? head - 1 : Math.min(head, spans.length - 1);
+  const firstText = insertOnly
+    ? head > 0
+      ? `${oldWords[head - 1]} ${replacement}`.trim()
+      : `${replacement} ${oldWords[0]}`.trim()
+    : replacement;
+  if (firstText !== oldWords[firstAt]) {
+    calls.push({
+      start: spans[firstAt].start,
+      end: spans[firstAt].end,
+      text: firstText,
+      oldText: oldWords[firstAt],
+      remove: firstText.length === 0,
+    });
+  }
+  for (let at = Math.max(firstAt + 1, insertOnly ? head : head + 1); at < oldEnd; at += 1) {
+    if (oldWords[at].length === 0) continue;
+    calls.push({
+      start: spans[at].start,
+      end: spans[at].end,
+      text: '',
+      oldText: oldWords[at],
+      remove: true,
+    });
   }
   return { calls, refusal: null };
 }
