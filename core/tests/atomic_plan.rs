@@ -126,12 +126,19 @@ fn a_plan_applies_its_steps_in_order_and_leaves_no_scratch_copy() {
     );
 }
 
-/// What the plan costs on a real handout, next to the two calls it replaces.
+/// What the plan costs on a real page, next to the two calls it replaces.
 #[test]
 fn a_plan_costs_about_one_extra_write() {
-    let handout = Path::new("/downloads/Colorectal - W1 - CR1 - Stomas handout v4.5.pdf");
+    /* The page this measures on is not in the repository. Point RN_BENCH_PDF at any
+       text-heavy PDF and the test measures the plan against one call on it; without it
+       the measurement is skipped. */
+    let Ok(handout) = std::env::var("RN_BENCH_PDF") else {
+        println!("PLAN cost: RN_BENCH_PDF is not set, skipped");
+        return;
+    };
+    let handout = Path::new(&handout);
     if !handout.exists() {
-        println!("PLAN cost: no handout on this machine, skipped");
+        println!("PLAN cost: no file at RN_BENCH_PDF, skipped");
         return;
     }
     let copy = std::env::temp_dir().join(format!("rn-plan-cost-{}.pdf", std::process::id()));
