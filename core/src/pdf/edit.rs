@@ -5945,11 +5945,20 @@ mod width_tests {
             let m = seg.device();
             (m[0] * m[0] + m[1] * m[1]).sqrt()
         };
-        let new_codes = vec![0x42u16];
-        // Same width, then wider, then narrower.
-        for width in [500.0f32, 600.0, 400.0] {
-            let font = font_simple(&[(0x41, 600.0), (0x42, width), (0x43, 700.0)]);
-            let whole = measure_run(&font, &before, 0, 3, &seg).expect("the run measures");
+        /* A replacement is a different code in the same font, so the codes that
+           follow the edited one are what give it a different width: 0x45 is the same
+           500 as the code it replaces, 0x44 is wider, 0x46 narrower. */
+        let font = font_simple(&[
+            (0x41, 600.0),
+            (0x42, 500.0),
+            (0x43, 700.0),
+            (0x44, 700.0),
+            (0x45, 500.0),
+            (0x46, 400.0),
+        ]);
+        let whole = measure_run(&font, &before, 0, 3, &seg).expect("the run measures");
+        for (code, sign) in [(0x45u16, 0i32), (0x44, 1), (0x46, -1)] {
+            let new_codes = vec![code];
             let width_new = measure_run(&font, &[Item::Codes(new_codes.clone())], 0, 1, &seg)
                 .expect("the replacement measures")
                 / device;
@@ -5958,8 +5967,7 @@ mod width_tests {
             let measured = measure_run(&font, &items, 0, 3, &seg).expect("the rewritten run measures");
             assert!(
                 (measured - whole).abs() < 1e-3,
-                "a replacement {} pt wide moved the line by {} pt",
-                width_new,
+                "a replacement {width_new} pt wide moved the line by {} pt",
                 measured - whole
             );
             /* The sign: a wider replacement needs a positive kern, which moves the
@@ -5967,12 +5975,10 @@ mod width_tests {
                A replacement of exactly the old width needs no kern at all - which is
                only true because the kern in front of the replaced code is taken back
                out of the measurement instead of being counted twice. */
-            if width > 500.5 {
-                assert!(kern > 0.0, "a wider replacement took a kern of {kern}");
-            } else if width < 499.5 {
-                assert!(kern < 0.0, "a narrower replacement took a kern of {kern}");
-            } else {
-                assert!(kern.abs() < 0.01, "an unchanged width took a kern of {kern}");
+            match sign {
+                0 => assert!(kern.abs() < 0.01, "an unchanged width took a kern of {kern}"),
+                1 => assert!(kern > 0.0, "a wider replacement took a kern of {kern}"),
+                _ => assert!(kern < 0.0, "a narrower replacement took a kern of {kern}"),
             }
         }
     }
