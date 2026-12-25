@@ -506,7 +506,10 @@ export function PageView({
 
       {edit && edit.page === pageIndex && (
         <InlineTextEditor
-          patchColour={edit.patchUrl ? null : patchColour}
+          patchColour={patchColour}
+          /* The strip covers the glyphs with the page's own paper; the span must not
+             paint its default white over it. */
+          patchVisible={!edit.patchUrl}
           left={bboxToScreen(edit.rect, view).left}
           top={bboxToScreen(edit.rect, view).top}
           width={bboxToScreen(edit.rect, view).width}

@@ -24,6 +24,13 @@ export interface InlineTextEditorProps {
    * editor exists to avoid.
    */
   patchColour: string | null;
+  /**
+   * False when the caller is painting the page itself behind the box - the strip drawn
+   * from a scratch copy with the line's characters cut out. The span then paints
+   * nothing at all: its default paper colour would sit on top of that strip and cover
+   * the very paper it was drawn to show.
+   */
+  patchVisible?: boolean;
   /** Where the caret starts inside the text, in characters. */
   caret: number;
   /**
@@ -65,6 +72,7 @@ export function InlineTextEditor({
   fontStyle,
   multiline,
   patchColour,
+  patchVisible = true,
   caret,
   focusKey,
   value,
@@ -111,11 +119,13 @@ export function InlineTextEditor({
         height: `${boxHeight}px`,
       }}
     >
-      <span
-        className="inline-edit__patch"
-        aria-hidden="true"
-        style={patchColour ? { background: patchColour } : undefined}
-      />
+      {patchVisible ? (
+        <span
+          className="inline-edit__patch"
+          aria-hidden="true"
+          style={patchColour ? { background: patchColour } : undefined}
+        />
+      ) : null}
       <textarea
         ref={inputRef}
         rows={1}

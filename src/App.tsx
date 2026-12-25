@@ -5574,6 +5574,8 @@ const friendlyFontName = (base: string): string => {
                   busy: textEdit.busy,
                   clearing: textEdit.clearing,
                   multiline: textEdit.multiline,
+                  patchUrl: textEdit.patchUrl,
+                  patchBox: textEdit.patchBox,
                 }
               : null
           }
