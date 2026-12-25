@@ -3915,9 +3915,16 @@ fn edit_on_doc(
             let m = seg.device();
             (m[0] * m[0] + m[1] * m[1]).sqrt()
         };
+        /* The kern immediately in front of the replaced codes belongs to the gap
+           before them, and `items_before` keeps it in the output. `measure_run`
+           counts it inside the range, so it is taken back out here: left in, the
+           compensation below counts it twice and everything after the edit moves by
+           exactly that kern. */
+        let lead = kerns_before(&seg.items).get(piece.code_start).copied().unwrap_or(0.0);
+        let lead_points = lead / 1000.0 * seg.size * seg.horizontal_scale;
         let advance_old = match measure_run(font, &seg.items, piece.code_start, piece.code_end, seg) {
-            Ok(points) if device.abs() > 1e-6 => points / device,
-            Ok(points) => points,
+            Ok(points) if device.abs() > 1e-6 => points / device + lead_points,
+            Ok(points) => points + lead_points,
             Err(refusal) => {
                 return Err(EditError::Refused(Refusal::new(
                     RefusalKind::UnsupportedLayout,
@@ -6499,8 +6506,12 @@ mod mac_only_cmap {
            spacing is applied to code 32 and to nothing else. */
         let letter_at_32 = shaped(&[(32, 'e')], &[], false);
         assert_eq!(letter_at_32.code_for('e', &face), None);
-        let space_at_32 = shaped(&[(32, ' ')], &[], false);
-        assert_eq!(space_at_32.code_for(' ', &face), Some(32));
+        /* A space still resolves through a code the font really draws: code 1 in this
+           fixture. (The fixture has no glyph at 32, so the case above is refused by
+           the rule and by the missing glyph together - it guards the rule rather than
+           proving it alone.) */
+        let space = shaped(&[(1, ' ')], &[], false);
+        assert_eq!(space.code_for(' ', &face), Some(1));
     }
 
     #[test]
