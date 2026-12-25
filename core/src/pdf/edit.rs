@@ -1071,13 +1071,21 @@ impl FontInfo {
         code: u16,
         face: &ttf_parser::Face<'_>,
     ) -> Option<ttf_parser::GlyphId> {
+        /* A composite font's codes are CIDs. `/CIDToGIDMap`, not the embedded
+           program's own cmap, decides which glyph a code draws, and an Identity-H
+           subset usually carries no Unicode cmap at all. Asking the cmap first refused
+           every such font and sent the run to the substitute face - a font that worked
+           in 0.1.54 stopped working. */
+        if self.two_byte {
+            return self.gid_for_code(code, face);
+        }
         if self.has_unicode_cmap(face) {
             return self.glyph_for(ch, code, face);
         }
         /* No Unicode cmap, so the code itself has to draw the glyph. That is only
            true when the codes really are the program's own, and the file has to say
            so before it is believed: */
-        if self.encoding_only || self.two_byte {
+        if self.encoding_only {
             return None;
         }
         /* A `/Differences` array names glyphs by a route of its own, so the codes are
@@ -1109,6 +1117,16 @@ impl FontInfo {
         self.gid_for_code_strict(code, face)
     }
 
+    /// True when code 32 in this font can only ever be the space.
+    ///
+    /// Word spacing (`Tw`) is applied to a one-byte code 32 and to nothing else, so in
+    /// a font whose codes are one byte wide a letter at code 32 would move whenever
+    /// `Tw` is set. A composite font's codes are CIDs: 32 there is an ordinary number,
+    /// and reserving it took a letter away.
+    fn code_32_is_reserved_for_the_space(&self) -> bool {
+        !self.two_byte
+    }
+
     /// The code that draws `ch`, or `None` when the font cannot be trusted for it.
     fn code_for(&self, ch: char, face: &ttf_parser::Face<'_>) -> Option<u16> {
         let mut cands: Vec<u16> = self
@@ -1126,7 +1144,9 @@ impl FontInfo {
            /FirstChar 0 subset code 32 can be an ordinary letter. Choosing it for a
            letter would move the line whenever Tw is set, so it is only ever used
            for a space. */
-        if ch != ' ' && ch != '\u{a0}' {
+        /* Word spacing is applied to a one-byte code 32 and to nothing else. In a
+           composite font 32 is an ordinary CID, and banning it took a letter away. */
+        if self.code_32_is_reserved_for_the_space() && ch != ' ' && ch != '\u{a0}' {
             cands.retain(|code| *code != 32);
         }
         if ch == ' ' || ch == '\u{a0}' {
@@ -6606,6 +6626,47 @@ mod mac_only_cmap {
         );
     }
 
+    /// A composite subset: Type0/Identity-H, the codes are CIDs, and the embedded
+    /// program carries no Unicode cmap. `/CIDToGIDMap` is the evidence, not the cmap,
+    /// so the font has to be read the way 0.1.54 read it. Asking the cmap first
+    /// refused every such font and sent the run to the substitute face.
+    #[test]
+    fn a_composite_subset_with_no_unicode_cmap_keeps_its_codes() {
+        let mut font = font();
+        font.two_byte = true;
+        font.codespace = Codespace::TwoByte;
+        font.identity_codes = true;
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        assert!(
+            face.glyph_index('e').is_none(),
+            "the fixture carries a Unicode cmap, so it is not the shape this test is about"
+        );
+        assert_eq!(
+            font.code_for('e', &face),
+            Some(8),
+            "a two-byte font with no Unicode cmap lost a code it can draw"
+        );
+        assert_eq!(font.code_for('R', &face), Some(3), "R is code 3 in this subset");
+    }
+
+    /// Code 32 is an ordinary CID in a composite font: word spacing is applied to a
+    /// one-byte code 32 and to nothing else, so the reservation must not reach here.
+    /// It did, and a letter that lives at CID 32 stopped resolving.
+    #[test]
+    fn code_32_is_reserved_only_in_a_one_byte_font() {
+        let mut font = font();
+        assert!(
+            font.code_32_is_reserved_for_the_space(),
+            "a one-byte font must keep code 32 for the space"
+        );
+        font.two_byte = true;
+        font.codespace = Codespace::TwoByte;
+        assert!(
+            !font.code_32_is_reserved_for_the_space(),
+            "a composite font's code 32 is an ordinary CID"
+        );
+    }
+
     #[test]
     fn the_whole_line_of_the_handout_resolves_to_its_own_codes() {
         let font = font();
@@ -6740,11 +6801,20 @@ mod mac_only_cmap {
     }
 
     #[test]
-    fn a_composite_font_never_reads_its_codes_as_glyph_numbers() {
+    fn a_composite_font_reads_its_codes_through_the_code_map() {
+        /* Type0/Identity-H: the code is a CID and `/CIDToGIDMap` decides the glyph.
+           0.1.54 asked for that and nothing else; the gate that required a Unicode
+           cmap first refused every composite subset - most of them carry none - and
+           sent a font that worked to the substitute face. */
         let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
         let mut font = shaped(&[(8, 'e')], &[], false);
         font.two_byte = true;
-        assert_eq!(font.code_for('e', &face), None);
+        font.identity_codes = true;
+        assert_eq!(
+            font.code_for('e', &face),
+            Some(8),
+            "a composite font lost a code it can draw"
+        );
     }
 
     #[test]
