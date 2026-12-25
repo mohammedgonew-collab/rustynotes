@@ -83,8 +83,10 @@ import { rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
-import { cssFont, lineModel, pageColours, runSummary, sanitizeChars, splitLineEdit, textRuns } from './textstyle';
-import type { TextRun } from './textstyle';
+import { applyCalls, boxRange, cssFont, lineModel, pageColours, planBoxEdit, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
+import type { EditBand, TextRun } from './textstyle';
+import { createWriteQueue } from './textwrite';
+import type { WriteQueue, WriteRequest } from './textwrite';
 import { TextStyleBar } from './components/TextStyleBar';
 import type { TextSelection } from './selection';
 import { SelectionBar } from './components/SelectionBar';
@@ -166,6 +168,37 @@ const ZOOM_STEP = 0.1;
 
 type Flash = { text: string; tone: 'ok' | 'error' };
 export type Mode = 'read' | 'annotate' | 'edit';
+
+/** The inline text editor's box: the run of characters he is editing, where it sits,
+    and how the last attempt went. */
+type TextEditState = {
+  page: number;
+  /** The run itself, in page points, so the editor can sit on the glyphs. */
+  rect: BBox;
+  /** The run's own font size, from its characters. */
+  fontPoints: number;
+  /** The run's own face, so the caret matches the page. */
+  fontFamily: string;
+  fontWeight: number;
+  fontStyle: 'italic' | 'normal';
+  /** The runs the editor covers, in order, with their share of the text. */
+  runs: TextRun[];
+  /** One entry per line of the box: its runs, its own text, and where it sits. */
+  bands: { runs: TextRun[]; value: string; rect: BBox; line: number }[];
+  /** True when the box has more than one line, so Enter types instead of saving. */
+  multiline: boolean;
+  /** Where the caret starts, in characters of `value`. */
+  caret: number;
+  /** Which box this is, so stepping to another one puts the caret down in it. */
+  serial: number;
+  value: string;
+  busy: boolean;
+  clearing?: boolean;
+  staleRanges?: boolean;
+  error: string | null;
+  /** The mode to go back to when the editor closes. */
+  cameFrom: Mode;
+};
 
 const MODE_KEY = 'rustynotes.mode';
 /* Set the one time the memory budget pushes the app back to the light mode, so
@@ -324,34 +357,27 @@ export default function App() {
   const [barAt, setBarAt] = useState<{ x: number; y: number } | null>(null);
   /* The inline text editor: a run of characters, where it opens, and how the
      last attempt went. */
-  const [textEdit, setTextEdit] = useState<{
-    page: number;
-    start: number;
-    end: number;
-    /** The run itself, in page points, so the editor can sit on the glyphs. */
-    rect: BBox;
-    /** The run's own font size, from its characters. */
-    fontPoints: number;
-    /** The run's own face, so the caret matches the page. */
-    fontFamily: string;
-    fontWeight: number;
-    fontStyle: 'italic' | 'normal';
-    /** The runs the editor covers, in order, with their share of the text. */
-    runs: TextRun[];
-    /** One entry per line of the box: its runs, its own text, and where it sits. */
-    bands: { runs: TextRun[]; value: string; rect: BBox; line: number }[];
-    /** True when the box has more than one line, so Enter types instead of saving. */
-    multiline: boolean;
-    /** Where the caret starts, in characters of `value`. */
-    caret: number;
-    /** Which box this is, so stepping to another one puts the caret down in it. */
-    serial: number;
-    value: string;
-    busy: boolean;
-    error: string | null;
-    /** The mode to go back to when the editor closes. */
-    cameFrom: Mode;
-  } | null>(null);
+  const [textEdit, setTextEditState] = useState<TextEditState | null>(null);
+  /* The same box, held in a ref as well as in state. A write reads the box after an
+     await, and the state it started with is a picture of the editor from before the
+     keystroke being written: the ref is what lets the second delete of a fast
+     Backspace plan against the page the first one left. */
+  const editWrites = useRef<WriteQueue | null>(null);
+  if (!editWrites.current) editWrites.current = createWriteQueue();
+  const editBox = useRef<TextEditState | null>(null);
+  const setTextEdit = useCallback(
+    (
+      next:
+        | TextEditState
+        | null
+        | ((current: TextEditState | null) => TextEditState | null),
+    ) => {
+      const value = typeof next === 'function' ? next(editBox.current) : next;
+      editBox.current = value;
+      setTextEditState(value);
+    },
+    [],
+  );
   /* Counts the boxes opened, so the editor knows a new one was put in front of him
      even when the caret happens to land at the same character as before. */
   const editSerial = useRef(0);
@@ -1076,6 +1102,8 @@ export default function App() {
         setView('document');
         return;
       }
+      await editWrites.current?.idle();
+      setTextEdit(null);
       const keep = prefsRef.current.tabLoad === 'instant';
       const leaving = docRef.current;
       if (leaving) {
@@ -1143,7 +1171,7 @@ export default function App() {
         setTabBusy(null);
       }
     },
-    [fallBackToLight, tabBudget],
+    [fallBackToLight, setTextEdit, tabBudget],
   );
 
   const openFile = useCallback(async () => {
@@ -2850,13 +2878,15 @@ export default function App() {
       }
     }
     try {
+      await editWrites.current?.idle();
+      setTextEdit(null);
       await api.closePdf();
     } catch {
       /* No session to close is fine. */
     }
     setDoc((current) => (current && current.path !== closing ? current : null));
     void loadLibrary();
-  }, [doc?.path, loadLibrary]);
+  }, [doc?.path, loadLibrary, setTextEdit]);
 
   /* ------------------------------------------------- the folder in the cloud */
 
@@ -3590,6 +3620,10 @@ export default function App() {
      column instead of at the start of the line. */
   const openTextEditFor = useCallback(async (sel: TextSelection, caretX?: number | null) => {
     if (sel.bands.length === 0) return;
+    /* A delete he has already made belongs to the box he made it in: it goes to the
+       page before another box is put in front of him, or the queue would find a box
+       that is not the one it was asked to write. */
+    await editWrites.current?.idle();
     /* The guard, before the editor is built: a box that covers more than one line but
        was never dragged is a selection the pointer stretched. Editing it would plan a
        range per line for an all-or-nothing batch. It is cut back to the line under the
@@ -3718,8 +3752,6 @@ export default function App() {
       editSerial.current += 1;
       setTextEdit({
         page: sel.page,
-        start: runs[0].start,
-        end: runs[runs.length - 1].end,
         rect: runRect,
         fontPoints,
         fontFamily: face.family,
@@ -3760,16 +3792,22 @@ export default function App() {
      nothing at all: the page does not turn under him. */
   const stepTextEdit = useCallback(
     async (step: 'up' | 'down', caret: number) => {
-      if (!textEdit || textEdit.busy) return;
-      const words = pageCache[textEdit.page]?.words ?? [];
+      const initial = editBox.current;
+      if (!initial) return;
+      /* Whatever he deleted is written before the caret leaves the line: the box he
+         steps out of is the page's, not a buffer nobody will look at again. */
+      await editWrites.current?.idle();
+      const box = editBox.current;
+      if (!box || box.serial !== initial.serial || box.staleRanges || box.error) return;
+      const words = pageCache[box.page]?.words ?? [];
       if (words.length === 0) return;
       try {
-        const chars = await loadChars(textEdit.page);
-        const spot = caretSpot(textEdit.bands, caret, chars);
+        const chars = await loadChars(box.page);
+        const spot = caretSpot(box.bands, caret, chars);
         if (!spot) return;
         const next = neighbourWord(words, spot.line, step, spot.x);
         if (next == null) return;
-        const selection = lineBox(words, textEdit.page, next);
+        const selection = lineBox(words, box.page, next);
         if (selection.bands.length === 0) return;
         setTextSel(selection);
         await openTextEditFor(selection, spot.x);
@@ -3777,7 +3815,7 @@ export default function App() {
         setFlash({ text: String(reason), tone: 'error' });
       }
     },
-    [loadChars, openTextEditFor, pageCache, textEdit],
+    [loadChars, openTextEditFor, pageCache],
   );
 
 /* What a person calls a face, from the name the PDF records. A subset name carries a
@@ -3855,193 +3893,233 @@ const friendlyFontName = (base: string): string => {
 
   deleteTextRef.current = () => void deleteTextRun();
 
-  const commitTextEdit = useCallback(async (keepOpen = false, typed?: string) => {
-    if (!textEdit || textEdit.busy) return;
-    const next = typed ?? textEdit.value;
-    /* Emptying the run is a delete, not a no-op. It used to return here, so
-       clearing a line and pressing Enter left the old words on the page. */
-    if (next.trim().length === 0) {
-      /* An emptied field is ambiguous: it can mean "I want this gone" or "the paste
-         failed and left nothing", and the app cannot tell the two apart. Only the
-         deliberate one may destroy text, so this refuses and points at Delete, which
-         is its own action. A run that was already empty is not a change at all:
-         nothing happens, nothing is written, and he hears nothing. */
-      const hadText = textEdit.runs.some((run) => run.text.trim().length > 0);
-      if (!hadText) {
-        setTextEdit(null);
-        setTextSel(null);
-        setMode(textEdit.cameFrom);
-        return;
-      }
-      setTextEdit((current) =>
-        current ? { ...current, error: strings.editTextUseDelete } : current,
-      );
-      return;
-    }
-    /* Typing is not the width drag. The line-count rule belongs to dragging a box
-       narrower - there the page must not move, so a box that would need another line
-       refuses. Applied to typing it refused every ordinary edit that carried a line
-       break, which is how "he cannot write" happened: the gate said no before the
-       engine ever saw the words. What refuses now is the engine, when the new text
-       does not fit the space the old text left, and it says which.
-       A box is several lines and each line is its own set of runs, so every line is
-       still planned before anything is sent: one refusal anywhere refuses the box. */
-    const lines = next.split('\n');
-    const plan = { calls: [] as { start: number; end: number; text: string }[], refusal: null as string | null };
-    for (let at = 0; at < textEdit.bands.length; at += 1) {
-      const band = textEdit.bands[at];
-      const bandPlan = splitLineEdit(band.runs, lines[at] ?? '', strings.editAcrossRuns);
-      if (bandPlan.refusal) {
-        plan.refusal = bandPlan.refusal;
-        break;
-      }
-      plan.calls.push(...bandPlan.calls);
-    }
-    if (plan.refusal) {
-      setTextEdit((current) => (current ? { ...current, error: plan.refusal } : current));
-      return;
-    }
-    if (plan.calls.length === 0) {
+  /* Closing the box: back to the mode he came from, and no selection band left
+     behind. The selection does not come back - that is what it did before. */
+  const closeTextEdit = useCallback(
+    (box: TextEditState) => {
+      if (editBox.current?.serial !== box.serial) return;
       setTextEdit(null);
       setTextSel(null);
-      setMode(textEdit.cameFrom);
-      return;
-    }
-    setTextEdit((current) => (current ? { ...current, busy: true, error: null } : current));
-    try {
-      forgetChars(textEdit.page);
-      /* One call for the whole line: the engine validates every run and writes
-         nothing at all if any one of them is refused. */
-      const result = await api.editPageTextBatch(
-        textEdit.page,
-        plan.calls.map((call) => ({ start: call.start, end: call.end, new_text: call.text })),
-      );
-      if (keepOpen && textEdit.bands.length === 1) {
-        /* A deletion is written the moment it is made, not at commit: the page's own
-           glyphs are what he is looking at, and until the write they stay drawn under
-           the editor. The editor stays open over the run that is there now, so his
-           cursor and his place in the line survive the write. */
-        const start = plan.calls[0]?.start ?? textEdit.start;
-        const end = start + next.length;
-        const fresh = await api.pageChars(textEdit.page).catch(() => null);
-        const box = fresh
-          ? fresh
-              .filter((char) => char.index >= start && char.index < end)
-              .reduce<[number, number, number, number] | null>(
-                (acc, char) =>
-                  acc === null
-                    ? [char.bbox[0], char.bbox[1], char.bbox[2], char.bbox[3]]
-                    : [
-                        Math.min(acc[0], char.bbox[0]),
-                        Math.min(acc[1], char.bbox[1]),
-                        Math.max(acc[2], char.bbox[2]),
-                        Math.max(acc[3], char.bbox[3]),
-                      ],
-                null,
-              )
-          : null;
+      setMode(box.cameFrom);
+    },
+    [setTextEdit],
+  );
+
+  /* One write, from the box as it stands now to the buffer he is asking for. The box
+     is read from the ref, not from this render's state: it runs after an await, and
+     by then the page has moved. */
+  const writeTextEdit = useCallback(
+    async (request: WriteRequest) => {
+      const box = editBox.current;
+      /* The box this write was for is gone: he stepped to another line, or closed the
+         editor, while it waited. Its own last write already landed, and aiming this
+         one at whatever is open now would write one line's words into another. */
+      if (!box || box.serial !== request.serial) return;
+      const next = request.value;
+      if (box.staleRanges) return;
+      const keepOpen = request.keepOpen;
+      if (!next.trim()) {
+        if (!box.clearing) {
+          setTextEdit({ ...box, error: strings.editTextUseDelete });
+          return;
+        }
+        // A keyboard deletion that emptied the box is deliberate. A blank paste is not.
+        /* One range per word. The page has no space characters, so a range that
+           spans words asks the engine to cut a stretch its own text layer does not
+           describe as one word, and the mock bridge - which resolves a range to the
+           word it starts in - cut a different word altogether. */
+        const ranges = box.bands.flatMap((band) =>
+          band.runs.flatMap((run) => run.spans.map(({ start, end }) => ({ start, end }))),
+        );
+        setTextEdit({ ...box, busy: true, error: null });
+        try {
+          await api.deletePageText(box.page, ranges, false);
+          forgetChars(box.page);
+          await refreshPageTile(box.page, box.rect);
+          closeTextEdit(box);
+        } catch (reason) {
+          setTextEdit((current) => current?.serial === box.serial
+            ? { ...current, busy: false, clearing: false, error: String(reason) }
+            : current);
+        }
+        return;
+      }
+      /* Typing is not the width drag. The line-count rule belongs to dragging a box
+         narrower - there the page must not move, so a box that would need another line
+         refuses. Applied to typing it refused every ordinary edit that carried a line
+         break, which is how "he cannot write" happened: the gate said no before the
+         engine ever saw the words. What refuses now is the engine, when the new text
+         does not fit the space the old text left, and it says which.
+         A box is several lines and each line is its own set of runs, so every line is
+         still planned before anything is sent: one refusal anywhere refuses the box. */
+      const plan = planBoxEdit(box.bands, next, strings.editAcrossRuns);
+      if (plan.refusal) {
         setTextEdit((current) =>
-          current
+          current ? { ...current, error: plan.refusal } : current,
+        );
+        return;
+      }
+      if (plan.calls.length === 0) {
+        /* The page already says what the box says: a delete that was written needs
+           nothing more, and Enter has nothing to save, so it closes the editor. */
+        if (!keepOpen) closeTextEdit(box);
+        return;
+      }
+      setTextEdit((current) => (current ? { ...current, busy: true, error: null } : current));
+      try {
+        /* One call per word, in page order. Each call covers one word and carries
+           that word's own new text, so every character after it moves by exactly the
+           length difference and the next call's range is counted from that. A word
+           whose new text is empty is a removal: the engine takes no empty text, so it
+           goes through the delete path, which leaves the gap where the word was. */
+        const reports: {
+          used_fallback?: boolean;
+          missing_char?: string | null;
+          fallback_face?: 'not_in_file' | 'subset_missing' | null;
+          font_base?: string;
+          covered?: boolean;
+        }[] = [];
+        let shift = 0;
+        for (const call of plan.calls) {
+          const start = call.start + shift;
+          const end = call.end + shift;
+          if (call.remove) {
+            await api.deletePageText(box.page, [{ start, end }], false);
+            shift -= end - start;
+            continue;
+          }
+          const result = await api.editPageTextBatch(box.page, [
+            { start, end, new_text: call.text },
+          ]);
+          reports.push(...((Array.isArray(result) ? result : [result]) as typeof reports));
+          shift += Array.from(call.text).length - (end - start);
+        }
+        /* Where the page's own characters are now: `applyCalls` moves them by the
+           same amounts the engine did, so the next keystroke is planned against the
+           page as it is, not as it was. */
+        forgetChars(box.page);
+        const bands: EditBand[] = applyCalls(box.bands, plan.calls);
+        const value = bands.map((band) => band.value).join('\n');
+        const range = boxRange(bands);
+        const fresh = await loadChars(box.page).catch(() => null);
+        const after = fresh && range ? textBoxInRange(fresh, range.start, range.end) : null;
+        const current = editBox.current;
+        if (current?.serial !== box.serial) return;
+        if (keepOpen || current.value !== next) {
+          const verified = fresh !== null && rangesMatchPage(bands, fresh);
+          setTextEdit({
+            ...current,
+            bands,
+            runs: bands.flatMap((band) => band.runs),
+            value,
+            busy: false,
+            clearing: verified && current.clearing,
+            staleRanges: !verified,
+            error: verified ? null : strings.editTextNoRange,
+          });
+          await refreshPageTile(box.page, box.rect);
+          return;
+        }
+        closeTextEdit(box);
+        /* The engine answers with one report per run it rewrote, and a run whose
+           characters the page's own font cannot draw is written with a bundled face:
+           the words are right and the typeface is not. He cannot see that until he
+           looks, so it is said here, in one line, while he is still on the page. */
+        const substitute = reports.find((report) => report.used_fallback);
+        if (substitute) {
+          const missing = substitute.missing_char;
+          const face = substitute.fallback_face;
+          /* Two different problems, said differently: a file that never carried the
+             font is his to fix by exporting again, a subset missing one letter is not. */
+          const text =
+            face === 'not_in_file'
+              ? strings.editSubstituteNoFont(friendlyFontName(substitute.font_base ?? ''))
+              : face === 'subset_missing' && missing
+                ? strings.editSubstituteMissingLetter(missing)
+                : missing
+                  ? strings.editSubstituteFace(missing)
+                  : strings.editSubstituteFaceUnknown;
+          setFlash({ text, tone: 'ok' });
+        } else if (reports.some((report) => report.covered)) {
+          const arabic = /[\u0600-\u06FF]/.test(next);
+          setFlash({
+            text: arabic ? strings.editCoveredArabic : strings.editCovered,
+            tone: 'ok',
+          });
+        } else {
+          setFlash({ text: strings.editTextDone, tone: 'ok' });
+        }
+        /* What changed is the run that was rewritten: the box it used to fill, and the
+           box its new words fill now. Everything else on the page is untouched, so only
+           that strip is encoded and painted back. */
+        const before = box.rect;
+        await refreshPageTile(
+          box.page,
+          after
             ? {
-                ...current,
-                busy: false,
-                value: next,
-                start,
-                end,
-                caret: Math.min(current.caret, next.length),
-                rect: box
-                  ? { x0: box[0], y0: box[1], x1: box[2], y1: box[3] }
-                  : current.rect,
+                x0: Math.min(before.x0, after.x0),
+                y0: Math.min(before.y0, after.y0),
+                x1: Math.max(before.x1, after.x1),
+                y1: Math.max(before.y1, after.y1),
               }
+            : before,
+        );
+      } catch (reason) {
+        setTextEdit((current) =>
+          current && current.serial === box.serial
+            ? { ...current, busy: false, error: String(reason) }
             : current,
         );
-        /* The erase is on the page now; the tile carries it, and the page keeps every
-           other pixel it had. */
-        await refreshPageTile(
-          textEdit.page,
-          box ? { x0: box[0], y0: box[1], x1: box[2], y1: box[3] } : textEdit.rect,
-        );
-        return;
       }
-      setTextEdit(null);
-      setTextSel(null);
-      setMode(textEdit.cameFrom);
-      /* The engine answers with one report per run it rewrote, and a run whose
-         characters the page's own font cannot draw is written with a bundled face:
-         the words are right and the typeface is not. He cannot see that until he
-         looks, so it is said here, in one line, while he is still on the page. */
-      const reports = (Array.isArray(result) ? result : [result]) as {
-        used_fallback?: boolean;
-        missing_char?: string | null;
-        fallback_face?: 'not_in_file' | 'subset_missing' | null;
-        font_base?: string;
-        covered?: boolean;
-      }[];
-      const substitute = reports.find((report) => report.used_fallback);
-      if (substitute) {
-        const missing = substitute.missing_char;
-        const face = substitute.fallback_face;
-        /* Two different problems, said differently: a file that never carried the
-           font is his to fix by exporting again, a subset missing one letter is not. */
-        const text =
-          face === 'not_in_file'
-            ? strings.editSubstituteNoFont(friendlyFontName(substitute.font_base ?? ''))
-            : face === 'subset_missing' && missing
-              ? strings.editSubstituteMissingLetter(missing)
-              : missing
-                ? strings.editSubstituteFace(missing)
-                : strings.editSubstituteFaceUnknown;
-        setFlash({ text, tone: 'ok' });
-      } else if (reports.some((report) => report.covered)) {
-        const arabic = /[\u0600-\u06FF]/.test(textEdit.value);
-        setFlash({
-          text: arabic ? strings.editCoveredArabic : strings.editCovered,
-          tone: 'ok',
-        });
-      } else {
-        setFlash({ text: strings.editTextDone, tone: 'ok' });
-      }
-      /* What changed is the run that was rewritten: the box it used to fill, and the
-         box its new words fill now. Everything else on the page is untouched, so only
-         that strip is encoded and painted back. */
-      const written = plan.calls.reduce<{ start: number; end: number }>(
-        (span, call) => ({
-          start: Math.min(span.start, call.start),
-          end: Math.max(span.end, call.start + call.text.length),
-        }),
-        { start: Number.POSITIVE_INFINITY, end: 0 },
+    },
+    [
+      closeTextEdit,
+      forgetChars,
+      loadChars,
+      refreshPageTile,
+      setTextEdit,
+      strings.editAcrossRuns,
+      strings.editCovered,
+      strings.editCoveredArabic,
+      strings.editTextDone,
+      strings.editTextNoRange,
+      strings.editTextUseDelete,
+      strings.editSubstituteFace,
+      strings.editSubstituteFaceUnknown,
+      strings.editSubstituteNoFont,
+      strings.editSubstituteMissingLetter,
+    ],
+  );
+
+  /* Escape. A delete that is still waiting goes to the page before the editor goes:
+     the page has already lost the characters of the writes that landed, so leaving
+     the rest of the buffer unwritten would leave a half-deleted word behind. Then he
+     is back in the mode he came from, never in Edit mode. */
+  const cancelTextEdit = useCallback(async () => {
+    const box = editBox.current;
+    if (!box) return;
+    await editWrites.current?.idle();
+    closeTextEdit(box);
+  }, [closeTextEdit]);
+
+  /* Every write goes through the queue: written now when nothing is being written,
+     and otherwise written as the newest state the moment the wire frees. Nothing is
+     dropped, and a held Backspace is one write per round trip rather than one per
+     character. */
+  const commitTextEdit = useCallback(
+    (keepOpen = false, typed?: string) => {
+      const box = editBox.current;
+      if (!box) return;
+      editWrites.current?.push(
+        { serial: box.serial, value: typed ?? box.value, keepOpen },
+        writeTextEdit,
       );
-      const fresh = await api.pageChars(textEdit.page).catch(() => null);
-      const after = fresh ? textBoxInRange(fresh, written.start, written.end) : null;
-      const before = textEdit.rect;
-      await refreshPageTile(
-        textEdit.page,
-        after
-          ? {
-              x0: Math.min(before.x0, after.x0),
-              y0: Math.min(before.y0, after.y0),
-              x1: Math.max(before.x1, after.x1),
-              y1: Math.max(before.y1, after.y1),
-            }
-          : before,
-      );
-    } catch (reason) {
-      setTextEdit((current) =>
-        current ? { ...current, busy: false, error: String(reason) } : current,
-      );
-    }
-  }, [
-    refreshPageTile,
-    strings.editAcrossRuns,
-    strings.editCovered,
-    strings.editCoveredArabic,
-    strings.editTextDone,
-    strings.editSubstituteFace,
-    strings.editSubstituteFaceUnknown,
-    strings.editSubstituteNoFont,
-    strings.editSubstituteMissingLetter,
-    textEdit,
-  ]);
+      /* Enter is not a keystroke to be spaced out: what is waiting goes now, so the
+         page is written before the box closes. */
+      if (!keepOpen) void editWrites.current?.flush();
+    },
+    [writeTextEdit],
+  );
 
   /* The document's own context menu. On a word it offers what the selection
      bar offers; on bare paper it offers the paper-level actions. */
@@ -5428,26 +5506,22 @@ const friendlyFontName = (base: string): string => {
                   focusKey: textEdit.serial,
                   value: textEdit.value,
                   busy: textEdit.busy,
+                  clearing: textEdit.clearing,
+                  multiline: textEdit.multiline,
                 }
               : null
           }
           onEditEdgeArrow={(step, caret) => void stepTextEdit(step, caret)}
-          onEditChange={(value) => {
-            const before = textEdit?.value.length ?? 0;
-            setTextEdit((current) => (current ? { ...current, value } : current));
-            /* Deleting has to remove the page's own glyphs at the moment he deletes.
-               Typing can wait for Enter; a deletion that waits leaves the words he
-               just removed drawn behind the editor until he commits. */
-            if (textEdit && !textEdit.busy && value.length < before) {
-              void commitTextEdit(true, value);
-            }
+          onEditChange={(value, deleting) => {
+            const box = editBox.current;
+            if (!box || box.clearing) return;
+            const shrink = value.length < box.value.length;
+            const clearing = deleting && shrink && value === '' && !box.staleRanges;
+            setTextEdit({ ...box, value, clearing });
+            if (shrink && (value.trim() || clearing)) commitTextEdit(true, value);
           }}
           onEditCommit={() => void commitTextEdit()}
-          onEditCancel={() => {
-            /* Cancelling puts him back where he was, never in Edit mode. */
-            setMode(textEdit?.cameFrom ?? mode);
-            setTextEdit(null);
-          }}
+          onEditCancel={() => void cancelTextEdit()}
           onSelectExtend={selectExtend}
           onBoxWidthDrag={onBoxWidthDrag}
           onBoxWidthRelease={onBoxWidthRelease}

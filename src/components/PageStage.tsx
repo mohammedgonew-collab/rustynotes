@@ -74,8 +74,10 @@ export interface PageStageProps {
     focusKey?: number;
     value: string;
     busy: boolean;
+    clearing?: boolean;
+    multiline?: boolean;
   } | null;
-  onEditChange: (value: string) => void;
+  onEditChange: (value: string, deleting: boolean) => void;
   onEditCommit: () => void;
   /** Up on the first line or Down on the last leaves the box for the one above or below. */
   onEditEdgeArrow?: (step: 'up' | 'down', caret: number) => void;

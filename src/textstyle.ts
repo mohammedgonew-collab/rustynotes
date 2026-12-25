@@ -15,12 +15,33 @@ export type TextStyle = {
   color: string;
 };
 
+/** One word of the page's own text, and the characters it is drawn from. */
+export type TextSpan = {
+  /** Character indices on the page, end exclusive. */
+  start: number;
+  end: number;
+  text: string;
+  /**
+   * True when the editor shows a space after this word that the page has no
+   * character for. The page draws a gap between words, not a space glyph, so the
+   * line the editor shows is longer than the characters it is written from, and
+   * every index this module hands the engine has to ignore that difference.
+   */
+  spaceAfter?: boolean;
+};
+
 export type TextRun = {
   /** Character indices on the page, end exclusive. */
   start: number;
   end: number;
   text: string;
   style: TextStyle;
+  /**
+   * The page's own words inside this run, in order. A write is planned per span
+   * and never across one, so a range this module sends covers one word and its
+   * length is the length of the text sent for it.
+   */
+  spans: TextSpan[];
 };
 
 const FALLBACK: TextStyle = { font: 'Helvetica', fontSize: 10.3, color: '#1d2430' };
@@ -125,8 +146,15 @@ export function textRuns(chars: PageChar[], start: number, end: number): TextRun
     if (current && same) {
       current.end = char.index + 1;
       current.text += char.text;
+      current.spans[0] = { start: current.start, end: current.end, text: current.text };
     } else {
-      current = { start: char.index, end: char.index + 1, text: char.text, style };
+      current = {
+        start: char.index,
+        end: char.index + 1,
+        text: char.text,
+        style,
+        spans: [{ start: char.index, end: char.index + 1, text: char.text }],
+      };
       runs.push(current);
     }
   }
@@ -281,20 +309,47 @@ export function lineModel(
         (char) => !isBreak(char) && char.text.trim() !== '' && inside(char, entry.word.bbox),
       )
       .sort((a, b) => a.index - b.index);
-    for (const char of own) {
-      const style = styleOf(char);
+    /* One span per stretch of one style inside one word. A word drawn in two styles
+       is two spans and stays two writes, so no range this module sends ever crosses
+       a word boundary. */
+    let group: PageChar[] = [];
+    const flush = () => {
+      if (group.length === 0) return;
+      const style = styleOf(group[0]);
+      const span: TextSpan = {
+        start: group[0].index,
+        end: group[group.length - 1].index + 1,
+        text: group.map((char) => char.text).join(''),
+      };
       const last = runs[runs.length - 1];
       const same =
         last &&
+        last.end === span.start &&
         last.style.font === style.font &&
         Math.abs(last.style.fontSize - style.fontSize) < 0.01 &&
         last.style.color === style.color;
       if (same) {
-        last.end = char.index + 1;
-        last.text += char.text;
+        last.end = span.end;
+        last.text += span.text;
+        last.spans.push(span);
       } else {
-        runs.push({ start: char.index, end: char.index + 1, text: char.text, style });
+        runs.push({ start: span.start, end: span.end, text: span.text, style, spans: [span] });
       }
+      group = [];
+    };
+    for (const char of own) {
+      if (group.length > 0) {
+        const first = styleOf(group[0]);
+        const style = styleOf(char);
+        if (
+          first.font !== style.font ||
+          Math.abs(first.fontSize - style.fontSize) >= 0.01 ||
+          first.color !== style.color
+        ) {
+          flush();
+        }
+      }
+      group.push(char);
       text += char.text;
       charAt.push(char.index);
       rect.x0 = Math.min(rect.x0, char.bbox[0]);
@@ -302,10 +357,17 @@ export function lineModel(
       rect.x1 = Math.max(rect.x1, char.bbox[2]);
       rect.y1 = Math.max(rect.y1, char.bbox[3]);
     }
+    flush();
     if (position < lineWords.length - 1) {
-      /* The space between two words belongs to the run before it. */
+      /* The space between two words belongs to the run before it, and to the word
+         it follows: it is the one place the line the editor shows is longer than
+         the characters the page holds. */
       const last = runs[runs.length - 1];
-      if (last) last.text += ' ';
+      if (last) {
+        last.text += ' ';
+        const tail = last.spans[last.spans.length - 1];
+        if (tail) tail.spaceAfter = true;
+      }
       text += ' ';
       charAt.push(-1);
     }
@@ -315,26 +377,41 @@ export function lineModel(
   return { runs, text, charAt, rect };
 }
 
+export type EditCall = {
+  /** The page characters this call covers, end exclusive. */
+  start: number;
+  end: number;
+  /** What the page should say there. Empty means the characters go. */
+  text: string;
+  /** What the page says there now. */
+  oldText: string;
+  /** True when this call removes the characters instead of rewriting them. */
+  remove?: boolean;
+};
+
 export type EditPlan = {
-  /** One entry per run that has to be written. */
-  calls: { start: number; end: number; text: string; oldText: string }[];
-  /** Set when the edit cannot be expressed as one call per run. */
+  /** One entry per word that has to be written or removed, in page order. */
+  calls: EditCall[];
+  /** Set when the edit cannot be expressed as one call per word. */
   refusal: string | null;
 };
 
 /**
- * Split one edited line back into per-run writes. The changed span lands in the
- * first run it touches; later runs lose only the part it covered. An edit that
- * would empty a run cannot be written, because the engine takes no empty text,
- * so it is refused before anything is sent.
+ * Split one edited line back into per-word writes.
+ *
+ * A call covers one span, never two: the page has no space characters, so the line
+ * the editor shows is longer than the characters behind it, and a range that spans
+ * words would carry a length the page does not have. Writing one word at a time
+ * keeps every range the length of the text sent for it, which is what makes the
+ * indices after a write predictable.
+ *
+ * A word whose new text is empty is a removal, not a write: the engine takes no
+ * empty text, so it goes to the delete path.
  */
-export function splitLineEdit(
-  runs: TextRun[],
-  newText: string,
-  cannotEmpty: string,
-): EditPlan {
+export function splitLineEdit(runs: TextRun[], newText: string, cannotEmpty: string): EditPlan {
   const oldText = runs.map((run) => run.text).join('');
   if (newText === oldText) return { calls: [], refusal: null };
+  if (newText.trim() === '') return { calls: [], refusal: cannotEmpty };
 
   let prefix = 0;
   while (prefix < oldText.length && prefix < newText.length && oldText[prefix] === newText[prefix]) {
@@ -351,25 +428,160 @@ export function splitLineEdit(
   const inserted = newText.slice(prefix, newText.length - suffix);
   const changeEnd = oldText.length - suffix;
 
-  const calls: EditPlan['calls'] = [];
+  const calls: EditCall[] = [];
   let cursor = 0;
   let placed = false;
   for (const run of runs) {
-    const from = cursor;
-    const to = cursor + run.text.length;
-    cursor = to;
-    /* An insertion exactly at a run's boundary touches that run: without this,
-       typing at the very end of a line would be dropped on the floor. */
-    const atBoundary = inserted.length > 0 && !placed && from <= prefix && to >= prefix;
-    const overlaps = (from < changeEnd && to > prefix) || atBoundary;
-    if (!overlaps) continue;
-    const keepLeft = run.text.slice(0, Math.max(0, prefix - from));
-    const keepRight = run.text.slice(Math.max(0, changeEnd - from));
-    const next = keepLeft + (placed ? '' : inserted) + keepRight;
-    placed = true;
-    if (next === run.text) continue;
-    if (next.length === 0) return { calls: [], refusal: cannotEmpty };
-    calls.push({ start: run.start, end: run.end, text: next, oldText: run.text });
+    for (const span of run.spans) {
+      const from = cursor;
+      const to = cursor + span.text.length;
+      cursor = to + (span.spaceAfter ? 1 : 0);
+      /* An insertion exactly at a word's boundary touches that word: without this,
+         typing at the very end of a line would be dropped on the floor. */
+      const atBoundary = inserted.length > 0 && !placed && from <= prefix && to >= prefix;
+      const overlaps = (from < changeEnd && to > prefix) || atBoundary;
+      if (!overlaps) continue;
+      const keepLeft = span.text.slice(0, Math.max(0, prefix - from));
+      const keepRight = span.text.slice(Math.max(0, changeEnd - from));
+      const next = keepLeft + (placed ? '' : inserted) + keepRight;
+      placed = true;
+      if (next === span.text) continue;
+      calls.push({
+        start: span.start,
+        end: span.end,
+        text: next,
+        oldText: span.text,
+        remove: next.length === 0,
+      });
+    }
   }
   return { calls, refusal: null };
+}
+
+/* ------------------------------------------------------- writing a whole box */
+
+/** One line of the box being edited: its runs, its text, and where it sits. */
+export type EditBand = {
+  runs: TextRun[];
+  value: string;
+  rect: { x0: number; y0: number; x1: number; y1: number };
+  line: number;
+};
+
+export type BoxPlan = {
+  /** Every write the box needs, in page order. */
+  calls: EditCall[];
+  /** Set when one line cannot be written, which refuses the whole box. */
+  refusal: string | null;
+};
+
+/**
+ * What the box holds now against what it should hold, word by word.
+ *
+ * A box is written whole or not at all, so every line is planned before anything is
+ * sent: one refusal anywhere refuses the box. The spans come from the page, so a
+ * plan is only right while they still describe the page's own characters, which is
+ * what `applyCalls` keeps true after every write.
+ */
+export function planBoxEdit(bands: EditBand[], value: string, cannotEmpty: string): BoxPlan {
+  const lines = value.split('\n');
+  const calls: EditCall[] = [];
+  for (let at = 0; at < bands.length; at += 1) {
+    const plan = splitLineEdit(bands[at].runs, lines[at] ?? '', cannotEmpty);
+    if (plan.refusal) return { calls: [], refusal: plan.refusal };
+    calls.push(...plan.calls);
+  }
+  return { calls, refusal: null };
+}
+
+/**
+ * The box after those writes have landed.
+ *
+ * A call replaces the characters it covers with its own text, so the characters
+ * after it move by the length it added or took away - exactly, because a call
+ * covers one word and its text is the text that word now has. Without this the
+ * second delete of a fast Backspace would be planned against the page as it was
+ * before the first one, and the engine would either refuse the range or write over
+ * a neighbour.
+ *
+ * A call that matches no span is not a write this box can carry, and it is ignored
+ * rather than shifting text by a guess.
+ */
+export function applyCalls(bands: EditBand[], calls: EditCall[]): EditBand[] {
+  type Slot = { band: number; style: TextStyle; span: TextSpan };
+  const slots: Slot[] = [];
+  bands.forEach((band, at) => {
+    band.runs.forEach((run) => {
+      run.spans.forEach((span) => slots.push({ band: at, style: run.style, span: { ...span } }));
+    });
+  });
+  const ordered = [...calls].sort((a, b) => a.start - b.start);
+  let shift = 0;
+  for (const call of ordered) {
+    const start = call.start + shift;
+    const index = slots.findIndex((slot) => slot.span.start === start);
+    if (index < 0) continue;
+    const length = call.remove ? 0 : Array.from(call.text).length;
+    const delta = length - (slots[index].span.end - slots[index].span.start);
+    if (call.remove) slots.splice(index, 1);
+    else slots[index].span = { ...slots[index].span, end: start + length, text: call.text };
+    for (let at = call.remove ? index : index + 1; at < slots.length; at += 1) {
+      slots[at].span.start += delta;
+      slots[at].span.end += delta;
+    }
+    shift += delta;
+  }
+  return bands.map((band, at) => {
+    const runs: TextRun[] = [];
+    for (const slot of slots) {
+      if (slot.band !== at) continue;
+      const span = slot.span;
+      const last = runs[runs.length - 1];
+      if (last && last.end === span.start && sameStyle(last.style, slot.style)) {
+        last.end = span.end;
+        last.text += span.text + (span.spaceAfter ? ' ' : '');
+        last.spans.push(span);
+      } else {
+        runs.push({
+          start: span.start,
+          end: span.end,
+          text: span.text + (span.spaceAfter ? ' ' : ''),
+          style: slot.style,
+          spans: [span],
+        });
+      }
+    }
+    return { ...band, runs, value: runs.map((run) => run.text).join('') };
+  });
+}
+
+function sameStyle(first: TextStyle, second: TextStyle): boolean {
+  return (
+    first.font === second.font &&
+    Math.abs(first.fontSize - second.fontSize) < 0.01 &&
+    first.color === second.color
+  );
+}
+
+/** The page characters a box covers once its lines are where `applyCalls` put them. */
+export function boxRange(
+  bands: EditBand[],
+): { start: number; end: number } | null {
+  const first = bands[0]?.runs[0];
+  const lastBand = bands[bands.length - 1];
+  const last = lastBand?.runs[lastBand.runs.length - 1];
+  if (!first || !last) return null;
+  return { start: first.start, end: last.end };
+}
+
+/** Verify projected indices against fresh extraction before reusing them to write.
+ * Display spaces can be synthetic, so check the glyphs and the line coordinates. */
+export function rangesMatchPage(bands: EditBand[], chars: PageChar[]): boolean {
+  const compact = (text: string) => text.replace(/\s/g, '');
+  return bands.every((band) => band.runs.every((run) => {
+    const glyphs = chars.filter((char) => char.index >= run.start && char.index < run.end && compact(char.text));
+    return glyphs.length > 0 && compact(glyphs.map((char) => char.text).join('')) === compact(run.text) &&
+      glyphs.every(({ bbox }) => (bbox[1] + bbox[3]) / 2 >= band.rect.y0 - 2 &&
+        (bbox[1] + bbox[3]) / 2 <= band.rect.y1 + 2);
+  }));
 }

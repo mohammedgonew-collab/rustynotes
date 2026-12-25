@@ -1429,8 +1429,17 @@ export function createMockApi() {
         const inside = chars.filter((c) => c.index >= range.start && c.index < range.end && c.text !== '\r\n');
         if (inside.length === 0) throw 'nothing to delete there';
         reports.push({ old_text: inside.map((c) => c.text).join(''), shift: closeGap ? 11.4 : 0, lines_shifted: 0, covered: false });
+        /* The word this run sits on, matched on both axes, for the same reason
+           `editPageText` does it: a heading and a body word share a column on every
+           slide, and matching x alone deleted the header line instead of the heading
+           the caller had ranged. */
+        const charMiddleY = (inside[0].bbox[1] + inside[0].bbox[3]) / 2;
         const hit = built.words.find(
-          (word) => word.bbox.x0 <= inside[0].bbox[0] + 1 && word.bbox.x1 >= inside[0].bbox[0] - 1,
+          (word) =>
+            word.bbox.x0 <= inside[0].bbox[0] + 1 &&
+            word.bbox.x1 >= inside[0].bbox[0] - 1 &&
+            word.bbox.y0 - 1 <= charMiddleY &&
+            charMiddleY <= word.bbox.y1 + 1,
         );
         if (hit) {
           editedText.set(`${page}:${hit.word_index}`, '');

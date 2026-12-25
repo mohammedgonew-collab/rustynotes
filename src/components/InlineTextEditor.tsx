@@ -31,8 +31,12 @@ export interface InlineTextEditorProps {
    */
   focusKey?: number;
   value: string;
+  /** True while a write is on the wire. The field stays open and keeps its keys: a
+      disabled field dropped every keystroke made during a write, which is how a
+      second delete disappeared and Enter after it saved nothing. */
   busy: boolean;
-  onChange: (value: string) => void;
+  clearing?: boolean;
+  onChange: (value: string, deleting: boolean) => void;
   onCommit: () => void;
   onCancel: () => void;
   /**
@@ -64,6 +68,7 @@ export function InlineTextEditor({
   focusKey,
   value,
   busy,
+  clearing,
   onChange,
   onCommit,
   onCancel,
@@ -119,7 +124,8 @@ export function InlineTextEditor({
         className="inline-edit__input"
         dir="auto"
         value={value}
-        disabled={busy}
+        readOnly={clearing}
+        data-busy={busy ? 'true' : 'false'}
         aria-label={value}
         style={{
           fontSize: `${fontPx}px`,
@@ -128,7 +134,10 @@ export function InlineTextEditor({
           fontWeight,
           fontStyle,
         }}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => onChange(
+          event.target.value,
+          (event.nativeEvent as InputEvent).inputType?.startsWith('delete') ?? false,
+        )}
         onKeyDown={(event) => {
           /* A box of several lines takes Enter as a new line, and saves on Ctrl or
              Cmd with Enter. A single line keeps Enter as save, which is what it was. */

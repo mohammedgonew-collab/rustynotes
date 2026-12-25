@@ -88,3 +88,43 @@ test('the write lands on the heading line, not on a word above it', async () => 
     'the write landed on another line',
   );
 });
+
+test('deleting a word clears that word, not the one above it in the same column', async () => {
+  const { api, words, chars } = await headingLine();
+  const inside = (
+    char: { bbox: [number, number, number, number] },
+    word: { bbox: { x0: number; y0: number; x1: number; y1: number } },
+  ) => {
+    const cx = (char.bbox[0] + char.bbox[2]) / 2;
+    const cy = (char.bbox[1] + char.bbox[3]) / 2;
+    return cx >= word.bbox.x0 - 0.5 && cx <= word.bbox.x1 + 0.5 && cy >= word.bbox.y0 - 0.5 && cy <= word.bbox.y1 + 0.5;
+  };
+  const firstOnLine = new Map<number, (typeof words)[number]>();
+  for (const word of words) if (!firstOnLine.has(word.line_index)) firstOnLine.set(word.line_index, word);
+  const lines = [...firstOnLine.values()].sort((a, b) => a.line_index - b.line_index);
+  const target = lines.find((word, at) =>
+    lines.slice(0, at).some((other) => Math.abs(other.bbox.x0 - word.bbox.x0) < 1),
+  );
+  assert.ok(target, 'no two lines start in the same column');
+  const above = lines.find(
+    (other) => other.line_index < target.line_index && Math.abs(other.bbox.x0 - target.bbox.x0) < 1,
+  );
+  assert.ok(above, 'the target word has nothing above it');
+  const own = chars.filter((char) => char.text !== '\r\n' && inside(char, target));
+  assert.equal(own.map((char) => char.text).join(''), target.text);
+  await api.deletePageText(PAGE, [{ start: own[0].index, end: own[own.length - 1].index + 1 }], false);
+  const after = await api.pageChars(PAGE);
+  /* A deck's heading and its header share a column on every slide. A delete that
+     resolved its range by column alone cleared the line above instead of the word
+     it was ranged at, which is what the browser build did until this test existed. */
+  assert.equal(
+    after.filter((char) => char.text !== '\r\n' && inside(char, above)).map((char) => char.text).join(''),
+    above.text,
+    'the word above was cleared instead',
+  );
+  assert.equal(
+    after.filter((char) => char.text !== '\r\n' && inside(char, target)).length,
+    0,
+    'the word it was ranged at is still on the page',
+  );
+});

@@ -77,8 +77,9 @@ export interface PageViewProps {
     focusKey?: number;
     value: string;
     busy: boolean;
+    clearing?: boolean;
   } | null;
-  onEditChange: (value: string) => void;
+  onEditChange: (value: string, deleting: boolean) => void;
   onEditCommit: () => void;
   onEditCancel: () => void;
   /** Up on the first line or Down on the last leaves the box for the one above or below. */
@@ -251,7 +252,9 @@ export function PageView({
      armed cover/image drags take precedence, and they set their own cursor. */
   const selecting =
     (mode === 'read' || tool === 'select') && !coverArmed && !imageArmed;
-  const bands = textSel && textSel.page === pageIndex && data
+  /* The editor replaces the selection band on its page. */
+  const editing = edit !== null && edit.page === pageIndex;
+  const bands = !editing && textSel && textSel.page === pageIndex && data
     ? selectionBands(data.words, textSel)
     : [];
 
@@ -495,6 +498,7 @@ export function PageView({
           focusKey={edit.focusKey}
           value={edit.value}
           busy={edit.busy}
+          clearing={edit.clearing}
           onChange={onEditChange}
           onCommit={onEditCommit}
           onCancel={onEditCancel}
