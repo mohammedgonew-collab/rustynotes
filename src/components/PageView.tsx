@@ -314,24 +314,6 @@ export function PageView({
       {/* The strip of page redrawn after an edit, painted over the page it came from.
           It is placed in percentages of the page's own box, so the page and the tile
           scale together: a zoom or a scroll cannot move one without the other. */}
-      {/* The page behind the line he is editing, drawn again with that line's own
-          characters cut out. It covers the page's glyphs with the page itself, so the
-          line cannot be drawn twice whatever colour the paper is. */}
-      {edit && edit.page === pageIndex && edit.patchUrl && edit.patchBox ? (
-        <img
-          className="page__patch"
-          src={edit.patchUrl}
-          alt=""
-          draggable={false}
-          style={{
-            left: `${edit.patchBox.left}%`,
-            top: `${edit.patchBox.top}%`,
-            width: `${edit.patchBox.width}%`,
-            height: `${edit.patchBox.height}%`,
-          }}
-        />
-      ) : null}
-
       {data?.tile ? (
         <img
           className="page__tile"
@@ -343,6 +325,25 @@ export function PageView({
             top: `${data.tile.top}%`,
             width: `${data.tile.width}%`,
             height: `${data.tile.height}%`,
+          }}
+        />
+      ) : null}
+
+      {/* The page behind the line he is editing, drawn again with that line's own
+          characters cut out. It comes after the tile on purpose: the tile is the page
+          from the last save and still carries that line's glyphs where it overlaps the
+          box, so the strip has to paint over it, and the editor paints over the strip. */}
+      {edit && edit.page === pageIndex && edit.patchUrl && edit.patchBox ? (
+        <img
+          className="page__patch"
+          src={edit.patchUrl}
+          alt=""
+          draggable={false}
+          style={{
+            left: `${edit.patchBox.left}%`,
+            top: `${edit.patchBox.top}%`,
+            width: `${edit.patchBox.width}%`,
+            height: `${edit.patchBox.height}%`,
           }}
         />
       ) : null}
