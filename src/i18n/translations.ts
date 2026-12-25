@@ -635,6 +635,14 @@ export interface UiStrings {
   boxPanelTableMissing: string;
   boxPanelImageMissing: string;
   editTextUseDelete: string;
+  /** One plain sentence per refusal the engine can answer with. No codes, no numbers. */
+  refusalNoRoom: string;
+  refusalEmpty: string;
+  refusalUnsupported: string;
+  refusalMultiRun: string;
+  refusalAlignment: string;
+  refusalUnnamed: string;
+  refusalGeneric: string;
   editTextModeSwitch: string;
   windowMinimize: string;
   windowMaximize: string;
@@ -1390,6 +1398,13 @@ const en: UiStrings = {
   boxPanelTableMissing: 'Adding a table is not built yet; the button stays here so the list is whole.',
   boxPanelImageMissing: 'Adding an image from here is not built yet; the pictures panel adds them today.',
   editTextUseDelete: 'To remove this text, use Delete. Clearing the box does not delete it.',
+  refusalNoRoom: 'There is not enough room on this line for the new text. Shorten it, or move it to the next line.',
+  refusalEmpty: 'This line cannot be left empty. Delete the line instead of clearing it.',
+  refusalUnsupported: 'This line cannot be edited yet. Your file has not been changed.',
+  refusalMultiRun: 'This line mixes text styles this version cannot rewrite. Try a smaller selection.',
+  refusalAlignment: 'The page and its text do not line up here, so the edit was not made. Your file has not been changed.',
+  refusalUnnamed: 'A letter in this line cannot be read from the file, so it cannot be rewritten. Your file has not been changed.',
+  refusalGeneric: 'That change could not be made. Your file has not been changed.',
   editTextModeSwitch: 'Edit mode: change the words, then Enter',
   windowMinimize: 'Minimise',
   windowMaximize: 'Maximise',
@@ -2155,6 +2170,13 @@ const ar: UiStrings = {
   boxPanelTableMissing: 'إضافة جدول لسه مش مبنية؛ الزرار سايبه هنا عشان القايمة تبقى كاملة.',
   boxPanelImageMissing: 'إضافة صورة من هنا لسه مش مبنية؛ بانل الصور بيضيفها دلوقتي.',
   editTextUseDelete: 'لو عايز تشيل النص ده استخدم Delete. تفريغ الصندوق مش بيمسحه.',
+  refusalNoRoom: 'مفيش مساحة كفاية في السطر ده للنص الجديد. قصّره، أو انزّله السطر اللي بعده.',
+  refusalEmpty: 'السطر ده ما ينفعش يفضل فاضي. امسح السطر نفسه بدل ما تفضيه.',
+  refusalUnsupported: 'السطر ده ما ينفعش يتعدل لسه. الملف بتاعك ما اتغيرش.',
+  refusalMultiRun: 'السطر ده فيه أكتر من نوع خط، والنسخة دي ما بتقدرش تعيد كتابته. جرّب تحدد جزء أصغر.',
+  refusalAlignment: 'الصفحة ونصها مش متطابقين هنا، فالتعديل ما اتعملش. الملف بتاعك ما اتغيرش.',
+  refusalUnnamed: 'فيه حرف في السطر ده مش مقروء من الملف، فما ينفعش يتكتب تاني. الملف بتاعك ما اتغيرش.',
+  refusalGeneric: 'التعديل ده ما اتعملش. الملف بتاعك ما اتغيرش.',
   editTextModeSwitch: 'وضع التعديل: غيّر الكلام وبعدين Enter',
   windowMinimize: 'صغّر',
   windowMaximize: 'كبّر',

@@ -40,6 +40,7 @@ import { applyTheme } from './theme';
 import { TopBar } from './components/TopBar';
 import { ViewControls } from './components/ViewControls';
 import { PageStage } from './components/PageStage';
+import { refusalText } from './refusals';
 import { NotesPanel } from './components/NotesPanel';
 import { BoxPanel } from './components/BoxPanel';
 import type { PageFace } from './components/BoxPanel';
@@ -4005,7 +4006,7 @@ const friendlyFontName = (base: string): string => {
           closeTextEdit(box);
         } catch (reason) {
           setTextEdit((current) => current?.serial === box.serial
-            ? { ...current, busy: false, clearing: false, error: String(reason) }
+            ? { ...current, busy: false, clearing: false, error: refusalText(reason, strings) }
             : current);
         }
         return;
@@ -4133,7 +4134,7 @@ const friendlyFontName = (base: string): string => {
       } catch (reason) {
         setTextEdit((current) =>
           current && current.serial === box.serial
-            ? { ...current, busy: false, error: String(reason) }
+            ? { ...current, busy: false, error: refusalText(reason, strings) }
             : current,
         );
       }
