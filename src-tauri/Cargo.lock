@@ -2835,7 +2835,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustynotes"
-version = "0.1.48"
+version = "0.1.49"
 dependencies = [
  "rustynotes-core",
  "serde",
@@ -2847,7 +2847,7 @@ dependencies = [
 
 [[package]]
 name = "rustynotes-core"
-version = "0.1.48"
+version = "0.1.49"
 dependencies = [
  "image",
  "lopdf",
