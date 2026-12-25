@@ -5363,9 +5363,10 @@ pub fn delete_ranges_mode(
 
     if mode == DeleteMode::CloseGap && !bands.is_empty() {
         let band_bottom = bands.iter().map(|b| b.0).fold(f32::MAX, f32::min);
-        if painted_below(&content, band_bottom) {
-            // Moving the text would push it into a drawn bar, box or rule that stays
-            // put, so the text is removed and the space is left empty instead.
+        let band_top = bands.iter().map(|b| b.1).fold(f32::MIN, f32::max);
+        if painted_in(&content, band_bottom, band_top) {
+            // Moving the text would put it over a drawn bar, box or rule that stays put,
+            // so the text is removed and the space is left empty instead.
             for report in &mut reports {
                 report.reason = Some(
                     "the gap could not be closed because something drawn on the page sits below the line; the text was removed and the space left empty"
@@ -5394,17 +5395,27 @@ pub fn delete_ranges_mode(
     Ok((bytes, reports))
 }
 
-/// True when the page paints something that is not text below `y_bottom`.
+/// True when the page paints something that is not text inside a band of the sheet.
 ///
-/// Closing a gap moves text. A drawn bar, a box border, a rule or an image stays
-/// where it was, so on a page that has any of those below the deleted line the text
-/// would end up sitting inside them. This looks for exactly that.
-fn painted_below(content: &[u8], y_bottom: f32) -> bool {
+/// Closing a gap moves the text below up into the space the deleted line occupied, so the
+/// only paint that matters is paint inside that space. A footer three hundred points
+/// below the paragraph is not in the way, and neither is the background a slide is drawn
+/// on: refusing on anything painted below the line meant a page with any footer at all
+/// could never close a gap, which is the state every one of his slides was in.
+///
+/// Paint that arrives before the page's first text is the background the text is drawn on
+/// top of. Paint after the text is something the text would be moved into, and that is
+/// what refuses.
+fn painted_in(content: &[u8], y_low: f32, y_high: f32) -> bool {
     let mut ctm = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut stack: Vec<[f32; 6]> = Vec::new();
     let mut ops: Vec<Token> = Vec::new();
     let mut path: Vec<(f32, f32)> = Vec::new();
-    let mut below = false;
+    let mut inside = false;
+    /* Only paint that comes after the page's first text counts: a background is drawn
+       before the text and the text sits on top of it, so text moving over it changes
+       nothing a reader can see. */
+    let mut after_text = false;
     let at = |m: [f32; 6], x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
     for tok in tokenize(content) {
         if tok.kind != TokKind::Operator {
@@ -5412,6 +5423,7 @@ fn painted_below(content: &[u8], y_bottom: f32) -> bool {
             continue;
         }
         match tok.bytes.as_slice() {
+            b"BT" => after_text = true,
             b"q" => stack.push(ctm),
             b"Q" => {
                 if let Some(restored) = stack.pop() {
@@ -5472,18 +5484,20 @@ fn painted_below(content: &[u8], y_bottom: f32) -> bool {
                 for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
                     path.push(at(ctm, x, y));
                 }
-                if path.iter().any(|p| p.1 < y_bottom - 0.5) {
-                    below = true;
+                if after_text && reaches(&path, y_low, y_high) {
+                    inside = true;
                 }
                 path.clear();
             }
             b"sh" => {
-                below = true;
+                if after_text {
+                    inside = true;
+                }
                 path.clear();
             }
             b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
-                if path.iter().any(|p| p.1 < y_bottom - 0.5) {
-                    below = true;
+                if after_text && reaches(&path, y_low, y_high) {
+                    inside = true;
                 }
                 path.clear();
             }
@@ -5492,7 +5506,14 @@ fn painted_below(content: &[u8], y_bottom: f32) -> bool {
         }
         ops.clear();
     }
-    below
+    inside
+}
+
+/// Whether a painted path has a point inside the band, with half a point of grace so a
+/// rule drawn exactly on the boundary still counts.
+fn reaches(path: &[(f32, f32)], y_low: f32, y_high: f32) -> bool {
+    path.iter()
+        .any(|p| p.1 > y_low - 0.5 && p.1 < y_high + 0.5)
 }
 
 /// The page's whole text, as the character sequence PDFium indexes.
