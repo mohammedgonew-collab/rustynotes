@@ -84,7 +84,7 @@ import { growPlan, growWidth, pageLines, rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
-import { applyCalls, boxRange, cssFont, lineModel, pageColours, placeCalls, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
+import { applyCalls, boxRange, cssFont, lineModel, pageColours, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
 import type { EditBand, TextRun } from './textstyle';
 import { createWriteQueue } from './textwrite';
 import type { WriteQueue, WriteRequest } from './textwrite';
@@ -4212,7 +4212,20 @@ const friendlyFontName = (base: string): string => {
            writes with a window between them: the delete landed, the write was refused,
            and the line kept the hole. The engine applies every step on a scratch copy
            and replaces the file once, so a refusal leaves the file as it was. */
-        const outcome = await api.applyPlan(box.page, planSteps(placeCalls(plan.calls)));
+        /* From the last call on the line to the first, with the ranges each call covers in
+           the page as it is now. The engine takes a space with a word it deletes - a
+           six-letter word leaves seven characters off the page - so counting a later
+           range forward from an earlier call's length is one short for every deleted
+           word: one deletion still lands, two drift, and the drift is stray letters.
+           Applied from the end, nothing that has not been used yet can be moved. */
+        const outcome = await api.applyPlan(
+          box.page,
+          planSteps(
+            [...plan.calls]
+              .sort((left, right) => right.start - left.start)
+              .map((call) => ({ ...call, remove: Boolean(call.remove) })),
+          ),
+        );
         for (const step of outcome) {
           if (step.kind === 'edited') reports.push(...(step.reports as typeof reports));
         }
