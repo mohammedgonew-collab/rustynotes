@@ -455,11 +455,11 @@ mod tests {
         assert_eq!(normalize_path(Path::new("/a//b/c.pdf")), "/a/b/c.pdf");
         assert_eq!(normalize_path(Path::new("/a/b/")), "/a/b");
         assert_eq!(normalize_path(Path::new("/a/b")), "/a/b");
-        let windows = normalize_path(Path::new("C:\\Users\\m\\x.pdf"));
+        let windows = normalize_path(Path::new("C:\\Users\\you\\x.pdf"));
         if cfg!(windows) {
-            assert_eq!(windows, "c:/users/m/x.pdf", "Windows compares without case");
+            assert_eq!(windows, "c:/users/you/x.pdf", "Windows compares without case");
         } else {
-            assert_eq!(windows, "C:/Users/m/x.pdf", "other systems keep the case");
+            assert_eq!(windows, "C:/Users/you/x.pdf", "other systems keep the case");
         }
     }
 

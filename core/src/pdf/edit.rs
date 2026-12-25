@@ -6337,7 +6337,7 @@ mod width_tests {
         (0..count).map(|i| (100.0 + 6.0 * i as f32, 500.0)).collect()
     }
 
-    /// The corpus case, from "Colorectal - W1 - CR1 - Stomas handout v4.5.pdf" page 1.
+    /// The corpus case, from a real lecture handout, page 1.
     /// The content stream draws the word as shaped glyphs in visual order,
     /// `[<01>-4<0203>1<04>1<05>2<06>]TJ`, with ToUnicode 01=alef 02=ha 03=ta 04=waw
     /// 05=ra 06=shin, and the text layer reports the word in logical order.

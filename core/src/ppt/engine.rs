@@ -273,8 +273,8 @@ mod tests {
             "file:///tmp/work%20profile"
         );
         assert_eq!(
-            file_url(Path::new("C:\\Users\\Mo\\AppData\\Local\\Temp\\p 1")),
-            "file:///C:/Users/Mo/AppData/Local/Temp/p%201"
+            file_url(Path::new("C:\\Users\\you\\AppData\\Local\\Temp\\p 1")),
+            "file:///C:/Users/you/AppData/Local/Temp/p%201"
         );
     }
 
