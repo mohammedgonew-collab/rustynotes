@@ -64,12 +64,31 @@ function Get-PinnedFile {
         if ((Get-FileHash -Algorithm SHA256 -Path $Destination).Hash.ToLowerInvariant() -eq $Sha256) { return }
         Remove-Item $Destination -Force
     }
-    Write-Host "download $Url"
-    Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
-    $actual = (Get-FileHash -Algorithm SHA256 -Path $Destination).Hash.ToLowerInvariant()
-    if ($actual -ne $Sha256) {
-        Remove-Item $Destination -Force
-        throw "checksum mismatch for $Url`n  expected $Sha256`n  actual   $actual"
+    # The pinned files live on raw.githubusercontent.com, whose CDN answers 503
+    # "Backend.max_conn reached" when it is busy. That is the CDN, not the file, so
+    # a download is tried again a few times before the step is allowed to fail.
+    $attempts = 4
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+        Write-Host "download $Url (attempt $attempt of $attempts)"
+        try {
+            Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
+            $actual = (Get-FileHash -Algorithm SHA256 -Path $Destination).Hash.ToLowerInvariant()
+            if ($actual -ne $Sha256) {
+                Remove-Item $Destination -Force
+                throw "checksum mismatch for $Url`n  expected $Sha256`n  actual   $actual"
+            }
+            return
+        } catch {
+            if (Test-Path $Destination) { Remove-Item $Destination -Force }
+            $message = "$($_.Exception.Message)"
+            $retryable = $message -match '(?i)\b5\d\d\b|max_conn|timeout|timed out|temporar|connection'
+            if ($attempt -eq $attempts -or -not $retryable) {
+                throw "could not fetch $Url after $attempt attempt(s): $message"
+            }
+            $wait = 2 * $attempt
+            Write-Host "attempt $attempt failed ($message); waiting $wait s"
+            Start-Sleep -Seconds $wait
+        }
     }
 }
 
