@@ -957,6 +957,20 @@ pub(crate) struct FontInfo {
     /// rather than characters. The codes are then not glyph numbers, and the
     /// program's own cmap cannot be read as if they were.
     has_differences: bool,
+    /// True when the font dictionary carries an `/Encoding` of any shape: a name
+    /// like `/WinAnsiEncoding`, a dictionary with only a `/BaseEncoding`, or one
+    /// with `/Differences`. Its presence is the file saying how its codes map to
+    /// characters, which is the opposite of the codes being the program's own.
+    encoding_present: bool,
+    /// True when the descriptor marks the font symbolic (`/Flags` bit 3). A symbolic
+    /// font is one whose codes are its own character set rather than a named one, so
+    /// its own cmap is the map - which is the only footing on which a code may be
+    /// asked of the program as a glyph number.
+    symbolic: bool,
+    /// The code range the file declares in `/FirstChar` and `/LastChar`. A code
+    /// outside it is not part of this font.
+    first_char: u16,
+    last_char: u16,
 }
 
 impl FontInfo {
@@ -1061,14 +1075,31 @@ impl FontInfo {
             return self.glyph_for(ch, code, face);
         }
         /* No Unicode cmap, so the code itself has to draw the glyph. That is only
-           true when the codes really are the program's own: not for an encoding read
-           from the file instead of a `/ToUnicode`, not for a font whose `/Encoding`
-           names glyphs through `/Differences`, not for a composite font, and not for
-           a code the file gives no width for. */
-        if self.encoding_only || self.has_differences || self.two_byte {
+           true when the codes really are the program's own, and the file has to say
+           so before it is believed: */
+        if self.encoding_only || self.two_byte {
             return None;
         }
+        /* A `/Differences` array names glyphs by a route of its own, so the codes are
+           not glyph numbers whatever else the font says. */
+        if self.has_differences {
+            return None;
+        }
+        /* A font that carries an `/Encoding` is telling us its codes are characters
+           in a named set. The one font that may still be read this way is a symbolic
+           one, whose codes are its own character set by declaration. */
+        if self.encoding_present && !self.symbolic {
+            return None;
+        }
+        /* The code has to be one the file gives a width for. That entry is the only
+           evidence that the code belongs to this font's own set, and it is required
+           outright: `/MissingWidth` is deliberately not consulted here, so a code the
+           `/Widths` array leaves out cannot pass on a default width. */
         if !self.widths.get(&code).map(|w| *w > 0.0).unwrap_or(false) {
+            return None;
+        }
+        /* Outside the range the file declares, the code is not part of this font. */
+        if code < self.first_char || code > self.last_char {
             return None;
         }
         /* Code 0 is .notdef by definition in every table that maps it. */
@@ -1168,17 +1199,16 @@ impl FontInfo {
     /// a code nobody verified would draw a glyph nobody checked.
     fn gid_for_code_strict(&self, code: u16, face: &ttf_parser::Face<'_>) -> Option<ttf_parser::GlyphId> {
         let cmap = face.tables().cmap?;
+        let mut answers: Vec<ttf_parser::GlyphId> = Vec::new();
         for subtable in cmap.subtables {
             if subtable.is_unicode() {
                 continue;
             }
             if let Some(g) = subtable.glyph_index(code as u32) {
-                if g.0 != 0 {
-                    return Some(g);
-                }
+                answers.push(g);
             }
         }
-        None
+        agreed_glyph(&answers)
     }
 
     /// Maps every character of `text` to a code, or names the first it cannot draw.
@@ -1198,6 +1228,23 @@ impl FontInfo {
         }
         (Some(out), None)
     }
+}
+
+/// The one glyph every table agrees the code draws.
+///
+/// Two tables that answer differently are two claims about what a code draws, and
+/// nothing in the file chooses between them, so the answer is no answer. A glyph id
+/// of 0 is .notdef - the code draws an empty box, not a letter - so that is no
+/// answer either, whichever tables agree on it.
+fn agreed_glyph(answers: &[ttf_parser::GlyphId]) -> Option<ttf_parser::GlyphId> {
+    let first = *answers.first()?;
+    if answers.iter().any(|g| *g != first) {
+        return None;
+    }
+    if first.0 == 0 {
+        return None;
+    }
+    Some(first)
 }
 
 fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
@@ -1613,10 +1660,27 @@ fn load_font(doc: &Document, resource: &str, dict: &Dictionary) -> FontInfo {
     }
     /* `/Differences` names glyphs, not characters, so a font that carries it does not
        have codes that are glyph numbers and its own cmap cannot be read as if it did. */
+    /* Any `/Encoding` at all, in any shape: a name, a dictionary with only a
+       `/BaseEncoding`, or one carrying `/Differences`. */
+    let encoding_present = dict.get(b"Encoding").is_ok();
     let has_differences = match dict.get(b"Encoding").map(|o| resolve(doc, o)) {
         Ok(Object::Dictionary(enc)) => enc.get(b"Differences").is_ok(),
         _ => false,
     };
+    let mut symbolic = false;
+    let mut first_char = 0u16;
+    let mut last_char = u16::MAX;
+    if let Some(Object::Dictionary(desc)) = descriptor {
+        if let Some(flags) = dict_number(desc, "Flags") {
+            symbolic = (flags as i64) & 4 != 0;
+        }
+    }
+    if let Ok(Object::Integer(first)) = dict.get(b"FirstChar").map(|o| resolve(doc, o)) {
+        first_char = *first as u16;
+    }
+    if let Ok(Object::Integer(last)) = dict.get(b"LastChar").map(|o| resolve(doc, o)) {
+        last_char = *last as u16;
+    }
     let declared = declared_identity(doc, dict);
     let mut info = FontInfo {
         base,
@@ -1630,6 +1694,10 @@ fn load_font(doc: &Document, resource: &str, dict: &Dictionary) -> FontInfo {
         encoding_only,
         multi_char_codes,
         has_differences,
+        encoding_present,
+        symbolic,
+        first_char,
+        last_char,
     };
     info.identity_codes = declared || check_identity(&info);
     info
@@ -5771,6 +5839,10 @@ mod width_tests {
             encoding_only: false,
             multi_char_codes: BTreeSet::new(),
             has_differences: false,
+            encoding_present: false,
+            symbolic: true,
+            first_char: 0,
+            last_char: u16::MAX,
         }
     }
 
@@ -5788,6 +5860,10 @@ mod width_tests {
             encoding_only: false,
             multi_char_codes: BTreeSet::new(),
             has_differences: false,
+            encoding_present: false,
+            symbolic: true,
+            first_char: 0,
+            last_char: u16::MAX,
         }
     }
 
@@ -6353,6 +6429,10 @@ mod simple_font_face {
             encoding_only: false,
             multi_char_codes: BTreeSet::new(),
             has_differences: false,
+            encoding_present: false,
+            symbolic: true,
+            first_char: 0,
+            last_char: u16::MAX,
         }
     }
 
@@ -6423,6 +6503,10 @@ mod mac_only_cmap {
             encoding_only: false,
             multi_char_codes: BTreeSet::new(),
             has_differences: false,
+            encoding_present: false,
+            symbolic: true,
+            first_char: 0,
+            last_char: u16::MAX,
         }
     }
 
@@ -6473,6 +6557,10 @@ mod mac_only_cmap {
             encoding_only: false,
             multi_char_codes: multi.iter().copied().collect(),
             has_differences: differences,
+            encoding_present: false,
+            symbolic: true,
+            first_char: 0,
+            last_char: u16::MAX,
         }
     }
 
@@ -6512,6 +6600,116 @@ mod mac_only_cmap {
            proving it alone.) */
         let space = shaped(&[(1, ' ')], &[], false);
         assert_eq!(space.code_for(' ', &face), Some(1));
+    }
+
+    /// The gate itself: the codes may only be read as glyph numbers when the file
+    /// says they are the program's own.
+    fn gated(symbolic: bool, encoding_present: bool, differences: bool) -> FontInfo {
+        let mut font = shaped(&[(8, 'e'), (4, 'a')], &[], false);
+        font.symbolic = symbolic;
+        font.encoding_present = encoding_present;
+        font.has_differences = differences;
+        font
+    }
+
+    #[test]
+    fn an_encoding_the_file_names_closes_the_gate() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        assert_eq!(
+            gated(false, true, false).code_for('e', &face),
+            None,
+            "a font that names an encoding has codes that are characters, not glyph numbers"
+        );
+        assert_eq!(
+            gated(false, false, false).code_for('e', &face),
+            Some(8),
+            "a font that names no encoding at all is read through its own cmap"
+        );
+        assert_eq!(
+            gated(true, true, false).code_for('e', &face),
+            Some(8),
+            "a symbolic font's codes are its own set even when an encoding is present"
+        );
+        assert_eq!(
+            gated(true, true, true).code_for('e', &face),
+            None,
+            "/Differences names glyphs, so the codes are not glyph numbers whatever else is set"
+        );
+    }
+
+    #[test]
+    fn a_code_outside_the_declared_range_is_not_part_of_the_font() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let mut font = shaped(&[(8, 'e')], &[], false);
+        font.last_char = 7;
+        assert_eq!(font.code_for('e', &face), None, "code 8 is past /LastChar 7");
+        font.last_char = 8;
+        assert_eq!(font.code_for('e', &face), Some(8), "code 8 is inside the range");
+        font.first_char = 9;
+        font.last_char = u16::MAX;
+        assert_eq!(font.code_for('e', &face), None, "code 8 is before /FirstChar 9");
+    }
+
+    #[test]
+    fn a_default_width_cannot_stand_in_for_a_missing_widths_entry() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let mut font = shaped(&[(8, 'e')], &[], false);
+        font.widths.clear();
+        font.missing_width = 600.0;
+        assert_eq!(
+            font.code_for('e', &face),
+            None,
+            "/MissingWidth is not evidence that the code belongs to this font"
+        );
+    }
+
+    #[test]
+    fn a_composite_font_never_reads_its_codes_as_glyph_numbers() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let mut font = shaped(&[(8, 'e')], &[], false);
+        font.two_byte = true;
+        assert_eq!(font.code_for('e', &face), None);
+    }
+
+    #[test]
+    fn a_font_with_no_text_map_of_its_own_is_not_read_as_glyph_numbers() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let mut font = shaped(&[(8, 'e')], &[], false);
+        font.encoding_only = true;
+        assert_eq!(font.code_for('e', &face), None);
+    }
+
+    #[test]
+    fn two_codes_for_one_character_are_only_interchangeable_at_one_width() {
+        let face = ttf_parser::Face::parse(MAC_ONLY, 0).expect("the fixture parses");
+        let mut font = shaped(&[(4, 'e'), (8, 'e')], &[], false);
+        font.widths.insert(4, 300.0);
+        font.widths.insert(8, 700.0);
+        assert_eq!(
+            font.code_for('e', &face),
+            None,
+            "two codes that claim different widths would move the line by a width nobody chose"
+        );
+        font.widths.insert(8, 300.0);
+        assert_eq!(
+            font.code_for('e', &face),
+            None,
+            "at one width they still draw different glyphs, so they are not interchangeable either"
+        );
+    }
+
+    #[test]
+    fn two_tables_that_disagree_about_a_code_are_no_answer() {
+        use ttf_parser::GlyphId;
+        assert_eq!(agreed_glyph(&[GlyphId(5), GlyphId(5)]), Some(GlyphId(5)));
+        assert_eq!(agreed_glyph(&[GlyphId(5)]), Some(GlyphId(5)));
+        assert_eq!(
+            agreed_glyph(&[GlyphId(5), GlyphId(6)]),
+            None,
+            "two claims about one code, and nothing to choose between them"
+        );
+        assert_eq!(agreed_glyph(&[GlyphId(0), GlyphId(0)]), None, "glyph 0 is .notdef");
+        assert_eq!(agreed_glyph(&[]), None, "no table answered");
     }
 
     #[test]
