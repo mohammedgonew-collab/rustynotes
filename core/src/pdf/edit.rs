@@ -2879,12 +2879,24 @@ fn rewritten_items(
         measured + lead_points
     };
     let scale = seg.size * seg.horizontal_scale;
-    /* Positive when the replacement is wider: a positive TJ number moves the glyphs
-       after it back to the left, which is the direction that cancels the growth. */
+    /* A wider replacement takes a positive kern: a positive TJ number moves the glyphs
+       after it back to the left, which is the direction that cancels the growth and
+       keeps the rest of the line where it was. A narrower one takes no kern at all.
+       The negative number this used to write moved everything after the edit to the
+       right, opening a hole the width of the letters that left the word. Where the
+       word gap is a real space glyph, that hole is what PDFium stops reading as a
+       space: the page comes back as "Rejothe", one word, with the space gone and no
+       refusal and no warning. The text after the edit follows the shorter word
+       instead, which is what a word processor does and what keeps the gap a gap. */
     let kern = if scale.abs() < 1e-6 {
         0.0
     } else {
-        (advance_new - advance_old) * 1000.0 / scale
+        let delta = (advance_new - advance_old) * 1000.0 / scale;
+        if delta > 0.0 {
+            delta
+        } else {
+            0.0
+        }
     };
     let mut items: Vec<Item> = items_before(&seg.items, code_start);
     if !new_codes.is_empty() {
@@ -5928,13 +5940,16 @@ mod width_tests {
     /// The compensation the write path adds when it replaces codes inside a TJ.
     ///
     /// A TJ carries kerning numbers between its codes, and the rewrite keeps the
-    /// numbers outside the replaced range. If the replacement is wider or narrower
-    /// than what it replaced, the numbers after it would move everything that
-    /// follows, so the write path adds one compensating kern. This test holds that
-    /// number to its promise: with kerns on both sides of the edit, the width of the
-    /// whole run comes out the same.
+    /// numbers outside the replaced range. A wider replacement would push everything
+    /// after it to the right, so the write path adds one positive kern that holds the
+    /// rest of the line where it was. A narrower one takes no kern at all: the text
+    /// after it follows the shorter word, which is what keeps the word gap a gap. The
+    /// negative number it used to write moved that text to the right instead, opening
+    /// a hole the width of the letters that left the word; where the gap is a real
+    /// space glyph, PDFium then stopped reading that glyph as a space and the page
+    /// came back as "Rejothe" - a character gone with no refusal and no warning.
     #[test]
-    fn a_kerning_pair_on_either_side_of_an_edit_does_not_move_the_tail() {
+    fn a_wider_replacement_holds_the_tail_and_a_narrower_one_follows_it() {
         /* The run is A kern(-80) B kern(40) C, and B is what gets replaced. The
            replacement is built by the production path - `rewritten_items` is the
            function the write path calls - and then measured as a whole, so this holds
@@ -5972,20 +5987,26 @@ mod width_tests {
             let (items, kern) = rewritten_items(&font, &seg, 1, 2, &new_codes, width_new)
                 .expect("the run rewrites");
             let measured = measure_run(&font, &items, 0, 3, &seg).expect("the rewritten run measures");
-            assert!(
-                (measured - whole).abs() < 1e-3,
-                "a replacement {width_new} pt wide moved the line by {} pt",
-                measured - whole
-            );
-            /* The sign: a wider replacement needs a positive kern, which moves the
-               glyphs after it back to the left, and a narrower one a negative kern.
-               A replacement of exactly the old width needs no kern at all - which is
-               only true because the kern in front of the replaced code is taken back
-               out of the measurement instead of being counted twice. */
+            let moved = measured - whole;
             match sign {
-                0 => assert!(kern.abs() < 0.01, "an unchanged width took a kern of {kern}"),
-                1 => assert!(kern > 0.0, "a wider replacement took a kern of {kern}"),
-                _ => assert!(kern < 0.0, "a narrower replacement took a kern of {kern}"),
+                0 => {
+                    assert!(kern.abs() < 0.01, "an unchanged width took a kern of {kern}");
+                    assert!(moved.abs() < 1e-3, "an unchanged width moved the line by {moved} pt");
+                }
+                1 => {
+                    assert!(kern > 0.0, "a wider replacement took a kern of {kern}");
+                    assert!(moved.abs() < 1e-3, "a wider replacement moved the line by {moved} pt");
+                }
+                _ => {
+                    /* No kern, and the line comes out shorter by exactly the width
+                       that left the word and by nothing else. */
+                    assert!(kern.abs() < 0.01, "a narrower replacement took a kern of {kern}");
+                    let gone = (500.0 - 400.0) / 1000.0 * 10.0;
+                    assert!(
+                        (moved + gone).abs() < 1e-3,
+                        "a narrower replacement moved the line by {moved} pt, not by -{gone} pt"
+                    );
+                }
             }
         }
     }
