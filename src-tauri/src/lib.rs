@@ -104,6 +104,7 @@ pub fn run() {
             commands::page_chars,
             commands::edit_page_text,
             commands::edit_page_text_batch,
+            commands::wrap_page_lines,
             commands::delete_page_text,
             commands::page_objects,
             commands::move_page_object,

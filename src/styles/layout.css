@@ -258,7 +258,11 @@
   width: var(--panel-w);
   overflow: hidden;
   background: transparent;
-  transition: width var(--dur-slow) var(--ease-out);
+  /* No transition on the width. The column is a sibling of the stage, so a
+     width that changes over time re-lays-out the stage on every frame, and the
+     stage answers by re-measuring and re-rendering the page. The sheet inside
+     fades and drifts on transform/opacity instead, which the compositor does
+     on its own. */
 }
 
 .panel-col[data-open='false'] {
@@ -346,9 +350,10 @@
   height: var(--statusbar-h);
   flex: none;
   padding-inline: var(--sp-12);
+  /* Flat ground, so the glass tint is the whole effect: a blur here would
+     sample a colour that never changes, and would be paid for on every frame
+     the page scrolls behind it. */
   background: var(--surface-glass);
-  backdrop-filter: blur(20px) saturate(130%);
-  -webkit-backdrop-filter: blur(20px) saturate(130%);
   box-shadow: inset 0 1px 0 var(--border-inset);
   color: var(--text-muted);
   font-size: var(--fs-11-5);

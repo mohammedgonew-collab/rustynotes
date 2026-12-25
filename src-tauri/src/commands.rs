@@ -2282,6 +2282,61 @@ pub fn edit_page_text_batch(
         .map_err(|e| e.to_string())
 }
 
+/// One line the engine wrote below a run, in the frontend's terms.
+#[derive(Serialize)]
+pub struct AddedLineDto {
+    pub text: String,
+    pub font: String,
+    pub font_size: f32,
+    pub baseline: f32,
+    pub rect: [f32; 4],
+    pub used_fallback: bool,
+    /// The first character the page font could not draw, when it could not draw the line.
+    pub missing_char: Option<char>,
+}
+
+/// What a wrap that wrote extra lines did.
+#[derive(Serialize)]
+pub struct WrapLinesDto {
+    pub report: EditReportDto,
+    pub added: Vec<AddedLineDto>,
+}
+
+/// Rewrites one run into the lines a box wraps into: all or nothing.
+///
+/// The run keeps the first line, and every further line is written as its own text
+/// object below it. A line that would land on text already on the page is refused and
+/// nothing is written.
+#[tauri::command]
+pub fn wrap_page_lines(
+    state: State<'_, AppState>,
+    page: usize,
+    start: usize,
+    end: usize,
+    lines: Vec<String>,
+) -> Result<WrapLinesDto, String> {
+    let mut guard = state.session.lock().map_err(|_| POISONED.to_string())?;
+    let session = guard.as_mut().ok_or_else(|| NO_DOCUMENT.to_string())?;
+    session
+        .wrap_page_lines(page, start, end, &lines)
+        .map(|(report, added)| WrapLinesDto {
+            report: EditReportDto::from(report),
+            added: added
+                .into_iter()
+                .map(|line| AddedLineDto {
+                    text: line.text,
+                    font: line.font,
+                    font_size: line.font_size,
+                    baseline: line.baseline,
+                    rect: line.rect,
+                    used_fallback: line.used_fallback,
+                    missing_char: line.missing_char,
+                })
+                .collect(),
+        })
+        .map_err(|e| e.to_string())
+}
+
 /// What a delete did, in the frontend's terms.
 #[derive(Serialize)]
 pub struct DeleteReportDto {

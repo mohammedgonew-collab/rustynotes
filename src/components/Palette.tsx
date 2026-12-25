@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Icon } from './Icon';
@@ -83,13 +83,52 @@ function TipPicture({ id, colour }: { id: TipId; colour: string }) {
   );
 }
 
-/** Clear of the page rail on either side, before he drags it anywhere. */
-function defaultSpot(rtl: boolean): PaletteSpot {
-  const width = typeof window === 'undefined' ? 1280 : window.innerWidth;
-  /* Past the sidebar (54 + 272) and the page rail (96), on the stage's edge. */
-  const x = 54 + 272 + 96 + 10;
-  return { x: rtl ? width - x - 60 : x, y: 150 };
+/** Where the palette waits before he drags it: inside the stage's own start
+ * edge, clear of the tool strip when that strip is on screen.
+ *
+ * The shell's widths belong to the stylesheet, so they are measured from the
+ * elements that draw them instead of being written here a second time. A
+ * sidebar that opens, a page rail that appears or a breakpoint that moves the
+ * notes panel all move the palette with them, because the stage moves first. */
+function restingSpot(
+  host: HTMLElement | null,
+  width: number,
+  rtl: boolean,
+): PaletteSpot | null {
+  const body = host?.parentElement;
+  if (!body) return null;
+  const stage = body.querySelector('.stage');
+  if (!stage) return null;
+  const stageBox = stage.getBoundingClientRect();
+  const rail = body.querySelector('.tool-rail');
+  const railBox = rail ? rail.getBoundingClientRect() : null;
+  const page = body.querySelector('.page');
+  const pageBox = page ? page.getBoundingClientRect() : null;
+  const gap = 12;
+  const low = stageBox.left + 8;
+  const high = stageBox.right - width - 8;
+  const clamp = (x: number) => Math.round(high < low ? low : Math.min(Math.max(x, low), high));
+  /* Clear of the paper, with a hair of air either side of it. */
+  const clear = (x: number) =>
+    !pageBox || x + width <= pageBox.left - 4 || x >= pageBox.right + 4;
+  const startEdge = rtl
+    ? railBox
+      ? railBox.left
+      : stageBox.right
+    : railBox
+      ? railBox.right
+      : stageBox.left;
+  const start = clamp(rtl ? startEdge - width - gap : startEdge + gap);
+  const y = Math.round(stageBox.top + 12);
+  if (clear(start)) return { x: start, y };
+  /* A gutter too narrow for the palette at this window size: take the far edge
+     of the stage, which is empty whenever the page is not filling it. */
+  const far = clamp(rtl ? stageBox.left + 8 : stageBox.right - width - 8);
+  return { x: clear(far) ? far : start, y };
 }
+
+/** Before the first measurement, and only for that one paint. */
+const FIRST_SPOT: PaletteSpot = { x: 16, y: 150 };
 
 /**
  * The pen palette: what draws on the page, the three quick slots, the colour
@@ -129,7 +168,34 @@ export function Palette({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const start = useRef<{ x: number; y: number; spot: PaletteSpot } | null>(null);
 
-  const here = drag ?? spot ?? defaultSpot(strings.dir === 'rtl');
+  const [rest, setRest] = useState<PaletteSpot | null>(null);
+  const here = drag ?? spot ?? rest;
+
+  /* Place it from the layout, and follow the layout while he has not moved it
+     himself. The stage is the element that owns the edge, so it is the one
+     observed: it moves when the sidebar, the page rail or the notes panel do. */
+  useLayoutEffect(() => {
+    if (spot) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const stage = root.parentElement?.querySelector('.stage') ?? null;
+    if (!stage) return;
+    const place = () => {
+      /* Never leave it unplaced: a layout it cannot read still gets a spot. */
+      const next = restingSpot(root, root.offsetWidth, strings.dir === 'rtl') ?? FIRST_SPOT;
+      setRest((current) =>
+        current && current.x === next.x && current.y === next.y ? current : next,
+      );
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(stage);
+    window.addEventListener('resize', place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+    };
+  }, [spot, strings.dir]);
   const limit = SIZE_LIMITS[penKind];
   const drawing = tool === 'pen';
   const activeTip = tipOf(penKind, pen.size);
@@ -172,7 +238,7 @@ export function Palette({
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const box = rootRef.current?.getBoundingClientRect();
-    const from = box ? { x: box.left, y: box.top } : here;
+    const from = box ? { x: box.left, y: box.top } : (here ?? FIRST_SPOT);
     start.current = { x: event.clientX, y: event.clientY, spot: from };
     setDrag(from);
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -275,7 +341,12 @@ export function Palette({
       role="toolbar"
       aria-label={strings.paletteAria}
       data-dragging={Boolean(drag)}
-      style={{ left: `${here.x}px`, top: `${here.y}px` }}
+      style={{
+        left: `${(here ?? FIRST_SPOT).x}px`,
+        top: `${(here ?? FIRST_SPOT).y}px`,
+        /* One paint at most, until the layout has been measured. */
+        visibility: here ? undefined : 'hidden',
+      }}
     >
       <div
         className="palette__grip"

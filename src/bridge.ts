@@ -214,6 +214,27 @@ export type TextStyleArgs = {
 };
 
 /** What the backend did to the file when a run was rewritten in place. */
+/** One line the engine wrote below a run, and where it landed. */
+export type AddedLine = {
+  text: string;
+  /** Font resource the line was drawn with: the run's own, or the bundled face. */
+  font: string;
+  font_size: number;
+  /** Baseline in unrotated page space. */
+  baseline: number;
+  rect: [number, number, number, number];
+  used_fallback: boolean;
+  /** The first character the page font could not draw, when it could not draw the line. */
+  missing_char: string | null;
+};
+
+/** What a wrap that wrote extra lines did. */
+export type WrapLinesResult = {
+  report: EditTextResult;
+  /** The lines written below the run, top first. */
+  added: AddedLine[];
+};
+
 export type EditTextResult = {
   page: number;
   font: string;
@@ -936,6 +957,12 @@ const realApi = {
      and move are page-level settings of one call, not per range. */
   editPageTextBatch: (page: number, edits: TextEditRange[], style?: TextStyleArgs) =>
     invoke<EditTextResult[]>('edit_page_text_batch', { page, edits, ...style }),
+  /* A run rewritten into the lines a box wraps into: the first line stays in the run,
+     every further line is written as its own text object below it, one page line pitch
+     down, in the run's own font. All or nothing: a line that would land on text already
+     on the page is refused and nothing is written. */
+  wrapPageLines: (page: number, start: number, end: number, lines: string[]) =>
+    invoke<WrapLinesResult>('wrap_page_lines', { page, start, end, lines }),
   /* closeGap true pulls the blocks below up by the returned shift. */
   deletePageText: (page: number, ranges: { start: number; end: number }[], closeGap: boolean) =>
     invoke<DeleteTextReport[]>('delete_page_text', { page, ranges, closeGap }),

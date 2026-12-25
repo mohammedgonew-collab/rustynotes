@@ -522,6 +522,21 @@ fn mul(m1: [f32; 6], m2: [f32; 6]) -> [f32; 6] {
     ]
 }
 
+/// A point on the page, turned back into the coordinates of a transform's own space.
+///
+/// A text object written next to a block inherits that block's `cm`, so the place on the
+/// page has to be given to `Tm` in the block's text space, not the page's. With no
+/// transform in force the two are the same numbers.
+fn inverse_point(m: [f32; 6], x: f32, y: f32) -> (f32, f32) {
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det.abs() < 1e-9 {
+        return (x, y);
+    }
+    let dx = x - m[4];
+    let dy = y - m[5];
+    ((m[3] * dx - m[2] * dy) / det, (m[0] * dy - m[1] * dx) / det)
+}
+
 fn unescape(raw: &[u8]) -> Vec<u16> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -2527,14 +2542,43 @@ pub(crate) fn measure_run(
     let mut text_space = 0.0f32;
     for index in code_start..code_end {
         let code = codes[index];
-        let Some(units) = font.width_units(code) else {
-            return Err(WidthRefusal::new(
-                WidthRefusalKind::NoWidth,
-                format!(
-                    "{}: code {code} has no width in the font's /Widths and no /DW or /MissingWidth behind it",
-                    font.base
-                ),
-            ));
+        /* The file's own /Widths first. A subset often carries no entry for a code it
+           still draws, and the advance the reader will use is then the one in the
+           embedded program: that is where it is read from, not guessed, and a line the
+           page can draw is not refused for a hole in a table. */
+        let units = match font.width_units(code) {
+            Some(units) => units,
+            None => match face.as_ref().and_then(|face| {
+                /* The glyph the code draws, read from the program itself: by the
+                   character the code stands for when the file says which that is, and
+                   otherwise by the code, which is how a simple font's encoding works. */
+                let glyph = font
+                    .to_unicode
+                    .get(&code)
+                    .and_then(|character| font.glyph_for(*character, code, face))
+                    .or_else(|| {
+                        /* A subset can leave a code out of both /Widths and /ToUnicode
+                           and still draw it: the code then means what the font's own
+                           encoding says it means, which is the table a reader uses too. */
+                        win_ansi_char(code)
+                            .or_else(|| standard_char(code))
+                            .and_then(|character| font.glyph_for(character, code, face))
+                    })
+                    .or_else(|| font.gid_for_code(code, face))?;
+                let advance = face.glyph_hor_advance(glyph)?;
+                Some(f32::from(advance) / f32::from(face.units_per_em()) * 1000.0)
+            }) {
+                Some(units) => units,
+                None => {
+                    return Err(WidthRefusal::new(
+                        WidthRefusalKind::NoWidth,
+                        format!(
+                            "{}: code {code} has no width in the font's /Widths and no glyph in the embedded program to read one from",
+                            font.base
+                        ),
+                    ))
+                }
+            },
         };
         if let Some(face) = &face {
             font.check_glyph(code, face)?;
@@ -3188,6 +3232,8 @@ fn edit_on_doc(
     collect: &mut Vec<(usize, usize, String)>,
     all_moves: &mut Vec<Move>,
     all_expected: &mut Vec<ExpectedMove>,
+    extra_lines: &[String],
+    added: &mut Vec<AddedLine>,
 ) -> Result<EditReport, EditError> {
     if !delete && new_text.trim().is_empty() {
         return Err(EditError::Refused(Refusal::new(RefusalKind::EmptyText, "the new text is empty")));
@@ -3546,7 +3592,11 @@ fn edit_on_doc(
     // An edit whose new text is the old text is not an edit. No operator is
     // rewritten, so the page stream is never touched and the saved file comes out
     // byte-identical to the one that went in.
-    let identity = !delete && style.is_plain() && !style.reemit && selected == new_text;
+    let identity = !delete
+        && style.is_plain()
+        && !style.reemit
+        && extra_lines.is_empty()
+        && selected == new_text;
     let shown: &[Piece] = if identity { &pieces[..0] } else { &pieces[..] };
     for (index, piece) in shown.iter().enumerate() {
         let block = &blocks[piece.block];
@@ -3689,6 +3739,149 @@ fn edit_on_doc(
             let (open, close) = style_wrapper(&style);
             replacements.push((block.start, block.end, format!("{open}{block_source}{close}")));
         }
+    }
+
+    if !extra_lines.is_empty() {
+        /* A box that needs more lines than the page drew gets them here. The run keeps
+           its first line, and every further line is written as its own text object
+           below it: same font resource, same size, same glyph codes, on the page's own
+           line pitch. Nothing else on the page moves. */
+        let last = shown.last().ok_or_else(|| {
+            EditError::Refused(Refusal::new(
+                RefusalKind::UnsupportedLayout,
+                "the box's own line was not drawn, so there is nothing to put a line under",
+            ))
+        })?;
+        let tail = &blocks[last.block];
+        let tail_seg = &tail.segments[last.segment];
+        let tail_font = fonts
+            .get(&tail_seg.font)
+            .ok_or_else(|| EditError::Pdf("font missing".to_string()))?;
+        let pitch = line_pitch(&pm, geom.baseline, tail_seg.size.abs().max(1.0));
+        let ascent = (geom.y1 - geom.baseline).max(0.0);
+        let descent = (geom.baseline - geom.y0).max(0.0);
+        let device = tail_seg.device_x_scale().abs().max(0.0001);
+        /* The block ends with `ET`, so the first object needs a separator of its own:
+           `ETq` would read as one operator and the `q` would never be seen. */
+        let mut objects = String::from("\n");
+        for (at, line) in extra_lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::EmptyText,
+                    "one of the lines the box wraps into has no words in it",
+                )));
+            }
+            /* The line's codes come from the run itself: its words are the run's own
+               words, so the glyphs are the run's own glyphs. Nothing is looked up by
+               character, which is the one lookup a subset cannot always answer. */
+            /* The line's codes come from the run that draws them: its words are the
+               run's own words, so its glyphs are the run's own glyphs. Nothing here is
+               looked up by character, which is the one lookup a subset cannot answer. */
+            let run_codes = tail_seg.codes();
+            /* The run's own trailing spaces are not part of the words: the text layer
+               stops at the last character, while the showing operator may end with a
+               space code. They are dropped before the line is matched against the run. */
+            let mut end = run_codes.len();
+            while end > 0
+                && tail_font
+                    .to_unicode
+                    .get(&run_codes[end - 1])
+                    .map_or(false, |c| c.is_whitespace())
+            {
+                end -= 1;
+            }
+            let want: Vec<char> = line.chars().collect();
+            let mut cut = end;
+            let mut left = want.len();
+            while left > 0 && cut > 0 {
+                cut -= 1;
+                match tail_font.to_unicode.get(&run_codes[cut]).copied() {
+                    Some(character) if character == want[left - 1] => left -= 1,
+                    Some(_) => {
+                        return Err(EditError::Refused(Refusal::new(
+                            RefusalKind::UnsupportedLayout,
+                            "the added line is not the run's own words, so its glyphs cannot be taken from the run",
+                        )));
+                    }
+                    None => left -= 1,
+                }
+            }
+            if left != 0 {
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::UnsupportedLayout,
+                    "the added line is not the run's own words, so its glyphs cannot be taken from the run",
+                )));
+            }
+            let codes: Vec<u16> = run_codes[cut..].to_vec();
+            let width_page = measure_run(tail_font, &[Item::Codes(codes.clone())], 0, codes.len(), tail_seg)
+                .map_err(|refusal| {
+                    EditError::Refused(Refusal::new(
+                        RefusalKind::UnsupportedLayout,
+                        format!("the added line's own width cannot be measured: {refusal}"),
+                    ))
+                })?;
+            let (resource, two_byte, used_fallback) = (tail_seg.font.clone(), tail_font.two_byte, false);
+            let missing_char: Option<char> = None;
+            let baseline = geom.baseline - pitch * (at + 1) as f32;
+            let ink = [geom.x0, baseline - descent, geom.x0 + width_page, baseline + ascent];
+            if ink[2] > pm.page_width + 0.5 {
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::NoRoom,
+                    format!(
+                        "the added line would run {:.1}pt past the edge of the page, so nothing was changed",
+                        ink[2] - pm.page_width
+                    ),
+                )));
+            }
+            if ink[1] < -0.5 {
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::NoRoom,
+                    "the added line would fall off the bottom of the page, so nothing was changed",
+                )));
+            }
+            /* A line that lands on text already there is a line the reader cannot read,
+               and drawing one over a neighbour is not a wrap. It is refused by name, with
+               the two ways out. */
+            for (index, c) in pm.chars.iter().enumerate() {
+                if index >= target.start && index < target.end {
+                    continue;
+                }
+                if is_spaceish(pm.kinds[index]) {
+                    continue;
+                }
+                if boxes_overlap(ink, [c.4, c.5, c.3, c.6]) {
+                    return Err(EditError::Refused(Refusal::new(
+                        RefusalKind::NoRoom,
+                        format!(
+                            "the added line would land on text already on the page ({:?} at {:.1}, {:.1}): widen the box or free some space",
+                            pm.kinds[index], c.0, c.1
+                        ),
+                    )));
+                }
+            }
+            /* The object is written where the block's own graphics state is still in
+               force, so its place is given in the block's text space: the inverse of the
+               page transform turns the place on the page into the numbers `Tm` takes. */
+            let (tx, ty) = inverse_point(tail_seg.ctm, geom.x0, baseline);
+            objects.push_str(&format!(
+                "q BT /{} {} Tf 1 0 0 1 {:.4} {:.4} Tm {} Tj ET Q\n",
+                resource,
+                tail_seg.size,
+                tx,
+                ty,
+                format_codes(&codes, two_byte)
+            ));
+            added.push(AddedLine {
+                text: line.clone(),
+                font: resource,
+                font_size: tail_seg.size,
+                baseline,
+                rect: ink,
+                used_fallback,
+                missing_char,
+            });
+        }
+        replacements.push((tail.end, tail.end, objects));
     }
 
     collect.extend(replacements);
@@ -3950,8 +4143,10 @@ fn verify_conservation(
     old: &[u8],
     new: &[u8],
     spans: &[(usize, usize)],
+    insertions: &[(usize, usize)],
     moves: &[Move],
     expected: &[ExpectedMove],
+    added: usize,
 ) -> Result<(), EditError> {
     let (q0, qq0, bt0, et0, _) = nesting(old);
     let (q1, qq1, bt1, et1, broken) = nesting(new);
@@ -3961,7 +4156,35 @@ fn verify_conservation(
             "the rewrite would leave the page's q/Q or BT/ET pairs unbalanced, so nothing was changed",
         )));
     }
-    if q1 != q0 || qq1 != qq0 || bt1 != bt0 || et1 != et0 {
+    /* `added` is how many text blocks the rewrite was asked to add: a box that wraps
+       into another line draws that line as its own object, which is one more BT/ET
+       pair than the page had. A pair nobody declared is still refused - the point of
+       the check is that every change to the page was asked for, not that the page can
+       never grow. */
+    /* What was inserted is read back from the inserted bytes themselves, so the page
+       may only grow by exactly what the caller said it was adding. */
+    let mut added_q = 0usize;
+    let mut added_bt = 0usize;
+    for (start, end) in insertions {
+        let start = (*start).min(new.len());
+        let end = (*end).min(new.len()).max(start);
+        for tok in tokenize(&new[start..end]) {
+            if tok.kind != TokKind::Operator {
+                continue;
+            }
+            match tok.bytes.as_slice() {
+                b"q" => added_q += 1,
+                b"BT" => added_bt += 1,
+                _ => {}
+            }
+        }
+    }
+    if (!insertions.is_empty() && added_bt != added)
+        || q1 != q0 + added_q
+        || qq1 != qq0 + added_q
+        || bt1 != bt0 + added
+        || et1 != et0 + added
+    {
         return Err(EditError::Refused(Refusal::new(
             RefusalKind::UnsupportedLayout,
             "the rewrite would add or remove a text block or a saved state on the page, so nothing was changed",
@@ -4018,7 +4241,36 @@ fn verify_conservation(
             }
         }
     }
-    let now: Vec<(String, [f32; 6])> = new_blocks
+    /* The blocks that were added carry text that was not on the page before, so they
+       are not part of the question the order check asks: did the text that stayed put
+       stay where it was. They are found by where they were inserted, not by being last:
+       a line added under a box sits in the middle of the page, with the rest of the
+       page's text after it. */
+    let kept_blocks: Vec<&Block> = if insertions.is_empty() {
+        /* Nothing was inserted, so a declared addition can only be at the end. */
+        new_blocks[..new_blocks.len().saturating_sub(added)].iter().collect()
+    } else {
+        let mut kept: Vec<&Block> = Vec::new();
+        let mut found_added = 0usize;
+        for block in &new_blocks {
+            if insertions
+                .iter()
+                .any(|(start, end)| block.start >= *start && block.start < *end)
+            {
+                found_added += 1;
+                continue;
+            }
+            kept.push(block);
+        }
+        if found_added != added {
+            return Err(EditError::Refused(Refusal::new(
+                RefusalKind::UnsupportedLayout,
+                "the rewrite would add a text block it did not declare, so nothing was changed",
+            )));
+        }
+        kept
+    };
+    let now: Vec<(String, [f32; 6])> = kept_blocks
         .iter()
         .flat_map(|b| b.segments.iter().map(|s| (run_key(s), s.device())))
         .collect();
@@ -4039,9 +4291,27 @@ fn commit(
     mut replacements: Vec<(usize, usize, String)>,
     moves: &[Move],
     expected: &[ExpectedMove],
+    added: usize,
 ) -> Result<Vec<u8>, EditError> {
     replacements.sort_by(|a, b| b.0.cmp(&a.0));
     let spans: Vec<(usize, usize)> = replacements.iter().map(|(a, b, _)| (*a, *b)).collect();
+    /* Where the text that was added lands in the rewritten stream. The replacements are
+       applied from the end of the page backwards, so walking them forwards and carrying
+       the net growth of everything before gives each one its final place. */
+    let mut ascending: Vec<(usize, usize, usize)> = replacements
+        .iter()
+        .map(|(start, end, source)| (*start, *end, source.len()))
+        .collect();
+    ascending.sort_unstable();
+    let mut drift = 0i64;
+    let mut insertions: Vec<(usize, usize)> = Vec::new();
+    for (start, end, len) in &ascending {
+        let at = (*start as i64 + drift).max(0) as usize;
+        if *end == *start && *len > 0 {
+            insertions.push((at, at + *len));
+        }
+        drift += *len as i64 - (*end as i64 - *start as i64);
+    }
     let mut out_bytes = content.to_vec();
     for (start, end, source) in replacements {
         let end = end.min(out_bytes.len());
@@ -4051,7 +4321,7 @@ fn commit(
     // Nothing leaves this module until the rewrite is proven to have touched only
     // the selected text. A failure here returns before the page is touched, so the
     // file on disk stays byte-identical.
-    verify_conservation(content, &out_bytes, &spans, moves, expected)?;
+    verify_conservation(content, &out_bytes, &spans, &insertions, moves, expected, added)?;
     let new_stream = doc.add_object(Stream::new(Dictionary::new(), out_bytes));
     // Keep the rewritten page compressed like the stream it replaces.
     if let Ok(Object::Stream(stream)) = doc.get_object_mut(new_stream) {
@@ -4129,13 +4399,15 @@ pub fn edit_text_with_style(
         &mut replacements,
         &mut moves,
         &mut expected,
+        &[],
+        &mut Vec::new(),
     )?;
     if replacements.is_empty() {
         // Nothing was rewritten, so the file is handed back exactly as it came in.
         let bytes = std::fs::read(pdf_path).map_err(|e| EditError::Pdf(e.to_string()))?;
         return Ok(EditOutcome { bytes, report });
     }
-    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected)?;
+    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected, 0)?;
     Ok(EditOutcome { bytes, report })
 }
 
@@ -4190,6 +4462,8 @@ pub fn edit_ranges_with_style(
             &mut replacements,
             &mut moves,
             &mut expected,
+            &[],
+            &mut Vec::new(),
         )
         .map_err(|err| with_range(index, err))?;
         reports.push(report);
@@ -4200,8 +4474,95 @@ pub fn edit_ranges_with_style(
         let bytes = std::fs::read(pdf_path).map_err(|e| EditError::Pdf(e.to_string()))?;
         return Ok((bytes, reports));
     }
-    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected)?;
+    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected, 0)?;
     Ok((bytes, reports))
+}
+
+/// One line the engine wrote below a run, and where it landed.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AddedLine {
+    /// The words written on the line.
+    pub text: String,
+    /// Font resource the line was drawn with: the run's own, or the bundled face.
+    pub font: String,
+    /// Size in points, as the run's own text space gives it.
+    pub font_size: f32,
+    /// Baseline in unrotated page space, y.
+    pub baseline: f32,
+    /// Ink box in unrotated page space `[x0, y0, x1, y1]`.
+    pub rect: [f32; 4],
+    /// True when the page font could not draw the line and the bundled face was used.
+    pub used_fallback: bool,
+    /// The first character the page font could not draw, when it could not draw the line.
+    pub missing_char: Option<char>,
+}
+
+/// What a wrap that wrote extra lines did.
+pub struct LineWrapOutcome {
+    /// The complete rewritten PDF.
+    pub bytes: Vec<u8>,
+    /// What the rewrite of the run itself did.
+    pub report: EditReport,
+    /// The lines written below it, top first.
+    pub added: Vec<AddedLine>,
+}
+
+/// Rewrites one run into the first of `lines`, and writes every following line as its
+/// own text object below it.
+///
+/// This is the engine half of a box that wraps inside its own width. The run keeps the
+/// first line's words; each further line is written at the box's left edge, one page line
+/// pitch below the last, in the run's own font resource and glyph codes, as
+/// `q BT /F# size Tf 1 0 0 1 x y Tm <codes> Tj ET Q` right after the run's own block.
+///
+/// Nothing else on the page moves. A line that would land on text already there, run past
+/// the edge of the sheet or fall off the bottom is refused, and a refusal writes nothing
+/// at all: the file comes back byte-identical.
+///
+/// # Errors
+///
+/// Returns [`EditError::PageOutOfRange`] for a bad page index, [`EditError::Refused`] when
+/// the run cannot be rewritten or a line has nowhere to go, and [`EditError::Pdf`] or
+/// [`EditError::Pdfium`] when the document cannot be read.
+pub fn wrap_run_into_lines(
+    document: &PdfDocument<'_>,
+    pdf_path: &Path,
+    target: RunTarget,
+    lines: &[String],
+) -> Result<LineWrapOutcome, EditError> {
+    if lines.is_empty() || lines[0].trim().is_empty() {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::EmptyText,
+            "a wrap needs at least one line with words in it",
+        )));
+    }
+    let mut doc = Document::load(pdf_path).map_err(|e| EditError::Pdf(e.to_string()))?;
+    let page_id = page_object_id(&doc, target.page_index)?;
+    let content = doc.get_page_content(page_id);
+    let mut replacements = Vec::new();
+    let mut moves: Vec<Move> = Vec::new();
+    let mut expected: Vec<ExpectedMove> = Vec::new();
+    let mut added: Vec<AddedLine> = Vec::new();
+    let report = edit_on_doc(
+        document,
+        &mut doc,
+        target,
+        &lines[0],
+        EditStyle::default(),
+        false,
+        &mut replacements,
+        &mut moves,
+        &mut expected,
+        &lines[1..],
+        &mut added,
+    )?;
+    if replacements.is_empty() {
+        let bytes = std::fs::read(pdf_path).map_err(|e| EditError::Pdf(e.to_string()))?;
+        return Ok(LineWrapOutcome { bytes, report, added });
+    }
+    let count = added.len();
+    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected, count)?;
+    Ok(LineWrapOutcome { bytes, report, added })
 }
 
 /// How a delete treats the space the text leaves behind.
@@ -4347,6 +4708,8 @@ pub fn delete_ranges_mode(
             &mut replacements,
             &mut moves,
             &mut expected,
+            &[],
+            &mut Vec::new(),
         ) {
             Ok(report) => {
                 bands.push((geom.y0, geom.y1, geom.baseline, size));
@@ -4403,7 +4766,7 @@ pub fn delete_ranges_mode(
     }
 
     check_overlaps(&replacements)?;
-    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected)?;
+    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected, 0)?;
     Ok((bytes, reports))
 }
 
@@ -4941,7 +5304,9 @@ mod conservation_tests {
     fn dropping_an_unselected_run_is_refused() {
         let old = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET";
         let new = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm ET";
-        assert!(verify_conservation(old, new, &[], &[], &[]).is_err());
+        assert!(verify_conservation(old, new, &[], &[], &[], &[], 0).is_err());
+
+
     }
 
     #[test]
@@ -4949,7 +5314,7 @@ mod conservation_tests {
         let old = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET\nq BT /F1 12 Tf 1 0 0 1 10 30 Tm <0002> Tj ET Q";
         let new = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET\nq BT /F1 12 Tf 1 0 0 1 10 33 Tm <0002> Tj ET Q";
         let span = span_of(old, "<0001> Tj");
-        assert!(verify_conservation(old, new, &[span], &[], &[]).is_err());
+        assert!(verify_conservation(old, new, &[span], &[], &[], &[], 0).is_err());
     }
 
     #[test]
@@ -4957,14 +5322,36 @@ mod conservation_tests {
         let old = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET\nq BT /F1 12 Tf 1 0 0 1 10 30 Tm <0002> Tj ET Q";
         let new = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm [<0003> -120] TJ ET\nq BT /F1 12 Tf 1 0 0 1 10 30 Tm <0002> Tj ET Q";
         let span = span_of(old, "<0001> Tj");
-        assert!(verify_conservation(old, new, &[span], &[], &[]).is_ok());
+        assert!(verify_conservation(old, new, &[span], &[], &[], &[], 0).is_ok());
     }
 
     #[test]
     fn an_unbalanced_save_state_is_refused() {
         let old = b"q BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET Q";
         let new = b"q BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET";
-        assert!(verify_conservation(old, new, &[], &[], &[]).is_err());
+        assert!(verify_conservation(old, new, &[], &[], &[], &[], 0).is_err());
+    }
+
+    // A box that wraps into a new line draws that line as its own text object, which
+    // is one more BT/ET pair than the page had. Declared, it passes; undeclared, it is
+    // still the change nobody asked for and is refused.
+    #[test]
+    fn a_declared_new_text_block_passes_and_an_undeclared_one_is_refused() {
+        let old = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET";
+        let new = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET\nBT /F1 12 Tf 1 0 0 1 10 50 Tm <0001> Tj ET";
+        assert!(
+            verify_conservation(old, new, &[], &[], &[], &[], 0).is_err(),
+            "a block nobody declared was let through"
+        );
+        assert!(
+            verify_conservation(old, new, &[], &[], &[], &[], 1).is_ok(),
+            "a declared block was refused"
+        );
+        // Declaring more than was added is not a way to smuggle a block in.
+        assert!(
+            verify_conservation(old, new, &[], &[], &[], &[], 2).is_err(),
+            "declaring two blocks for one addition was let through"
+        );
     }
 
     #[test]
@@ -4972,7 +5359,7 @@ mod conservation_tests {
         let old = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET\nBT /F1 12 Tf 1 0 0 1 10 40 Tm <0002> Tj ET";
         let new = b"BT /F1 12 Tf 1 0 0 1 10 20 Tm <0001> Tj ET";
         let span = span_of(old, "<0001> Tj");
-        assert!(verify_conservation(old, new, &[span], &[], &[]).is_err());
+        assert!(verify_conservation(old, new, &[span], &[], &[], &[], 0).is_err());
     }
 }
 
