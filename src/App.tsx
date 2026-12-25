@@ -5939,17 +5939,7 @@ const friendlyFontName = (base: string): string => {
           {(
             <>
               <span className="selbar__label">{strings.boxWidthRule}</span>
-              <button
-                type="button"
-                className="selbar__btn"
-                aria-pressed={prefs.boxGrowth === 'grow'}
-                onClick={() => {
-                  setPrefs((current) => ({ ...current, boxGrowth: 'grow' }));
-                  growBox();
-                }}
-              >
-                {strings.boxGrow}
-              </button>
+              {/* Grow comes back with the write that lands; see the note in BoxPanel. */}
               <button
                 type="button"
                 className="selbar__btn"

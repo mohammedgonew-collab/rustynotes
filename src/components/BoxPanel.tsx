@@ -118,14 +118,10 @@ export function BoxPanel({
       <section className="boxpanel__section">
         <h3 className="boxpanel__label">{strings.boxWidthRule}</h3>
         <div className="boxpanel__seg">
-          <button
-            type="button"
-            className="boxpanel__btn"
-            aria-pressed={growth === 'grow'}
-            onClick={() => onGrowth('grow')}
-          >
-            {strings.boxGrow}
-          </button>
+          {/* Grow is not here yet: it takes the room the page shows, but the engine's own
+              measurement of the grown line refuses the write on a page whose type is set
+              wider than its word boxes, so a press would only ever say it could not. It
+              comes back when the write lands. Wrap is untouched. */}
           <button
             type="button"
             className="boxpanel__btn"
