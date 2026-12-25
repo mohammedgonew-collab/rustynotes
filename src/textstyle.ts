@@ -408,87 +408,257 @@ export type EditPlan = {
  * A word whose new text is empty is a removal, not a write: the engine takes no
  * empty text, so it goes to the delete path.
  */
-export function splitLineEdit(runs: TextRun[], newText: string, cannotEmpty: string): EditPlan {
+export function splitLineEdit(
+  runs: TextRun[],
+  newText: string,
+  cannotEmpty: string,
+  cannotJoin = 'the page holds one space between two words, so two spaces in a row cannot be written',
+  ambiguous = 'the line repeats a word in more than one style, so this edit could fall on either one',
+): EditPlan {
   const oldText = runs.map((run) => run.text).join('');
   if (newText === oldText) return { calls: [], refusal: null };
   if (newText.trim() === '') return { calls: [], refusal: cannotEmpty };
 
   const spans = runs.flatMap((run) => run.spans);
   if (spans.length === 0) return { calls: [], refusal: null };
-  const oldWords = spans.map((span) => span.text);
-  const newWords = newText.split(/\s+/).filter((word) => word.length > 0);
+  const styles = runs.flatMap((run) => run.spans.map(() => run.style));
+  const oldWords = pageWords(spans);
+  if (oldWords.length === 0) return { calls: [], refusal: null };
 
-  /* The same number of words on both sides: the line was edited word by word, so
-     each word is compared with the word in its own place. Every call then carries
-     that word's own text, which is the only shape in which a range and the text
-     sent for it have the same meaning. */
-  if (oldWords.length === newWords.length) {
-    const calls: EditCall[] = [];
-    for (let at = 0; at < oldWords.length; at += 1) {
-      if (oldWords[at] === newWords[at]) continue;
-      calls.push({
-        start: spans[at].start,
-        end: spans[at].end,
-        text: newWords[at],
-        oldText: oldWords[at],
-        remove: newWords[at].length === 0,
-      });
+  const edited = editedWords(newText, cannotJoin);
+  if (edited.refusal) return { calls: [], refusal: edited.refusal };
+  const newWords = edited.words;
+  if (newWords.length === 0) return { calls: [], refusal: cannotEmpty };
+
+  const aligned = alignWords(
+    oldWords.map((word) => word.word),
+    newWords,
+  );
+
+  /* A word that was removed, where the same word is still on the line in another
+     style, is an edit that could have fallen on either of them. Nothing in the
+     line says which, so it is refused instead of guessed: rewriting the wrong one
+     moves a bold word into a plain one, which is exactly the damage this whole
+     path exists to avoid. */
+  for (const removed of aligned.removed) {
+    const twins = aligned.pairs.filter(([kept]) => oldWords[kept].word === oldWords[removed].word);
+    if (twins.length === 0) continue;
+    const style = styles[oldWords[removed].span];
+    if (twins.some(([kept]) => !sameStyle(styles[oldWords[kept].span], style))) {
+      return { calls: [], refusal: ambiguous };
     }
-    return { calls, refusal: null };
   }
 
-  /* A different number of words: a space was typed or deleted, or a word was
-     inserted. Align the two lists at both ends - the words that did not change are
-     the same words in the same order - so the difference is one stretch in the
-     middle. The stretch is written into the first span it covers, and the spans
-     after it are removed, which is what the page has to do to change the number of
-     words on a line. */
-  let head = 0;
-  while (head < oldWords.length && head < newWords.length && oldWords[head] === newWords[head]) {
-    head += 1;
+  /* What each old word's own range should say afterwards. A word keeps its range
+     unless it was changed, removed, or an inserted word was attached to it. */
+  const writes = new Map<number, string>();
+  for (const [oldAt, newAt] of aligned.pairs) {
+    if (oldWords[oldAt].word !== newWords[newAt]) writes.set(oldAt, newWords[newAt]);
   }
-  let tail = 0;
-  while (
-    tail < oldWords.length - head &&
-    tail < newWords.length - head &&
-    oldWords[oldWords.length - 1 - tail] === newWords[newWords.length - 1 - tail]
-  ) {
-    tail += 1;
+  for (const removed of aligned.removed) writes.set(removed, '');
+  /* An inserted word is written into the word in front of it, so it takes that
+     word's formatting: the page has one style per span and the insertion has no
+     style of its own. At the front of the line there is no word in front, so it is
+     written into the first word and takes the first word's formatting. */
+  for (const insertion of aligned.added) {
+    /* The word the insertion is written into: the first word of the stretch that
+       was removed in front of it when there is one, so a join keeps the leading
+       word's formatting and the words after it are the ones removed. Otherwise the
+       word before the insertion, or the first word when the insertion is at the
+       front of the line. */
+    let host: number;
+    if (insertion.before < oldWords.length && aligned.removed.includes(insertion.before)) {
+      /* The word at this place is going anyway, so the new word takes its range and
+         its formatting instead of rewriting a word that stayed. */
+      host = insertion.before;
+    } else if (insertion.before > 0 && aligned.removed.includes(insertion.before - 1)) {
+      host = insertion.before - 1;
+      while (host > 0 && aligned.removed.includes(host - 1)) host -= 1;
+    } else {
+      host = insertion.before > 0 ? insertion.before - 1 : 0;
+    }
+    const base = writes.get(host) ?? oldWords[host].word;
+    const added = newWords[insertion.word];
+    if (base.length === 0) writes.set(host, added);
+    else writes.set(host, insertion.before > host ? `${base} ${added}` : `${added} ${base}`);
   }
-  const oldEnd = oldWords.length - tail;
-  const newEnd = newWords.length - tail;
-  const replacement = newWords.slice(head, newEnd).join(' ');
 
   const calls: EditCall[] = [];
-  /* Nothing to remove on the old side: this is a pure insertion, so it is written
-     into the word before it (or the first word when it goes at the front). */
-  const insertOnly = oldEnd <= head;
-  const firstAt = insertOnly && head > 0 ? head - 1 : Math.min(head, spans.length - 1);
-  const firstText = insertOnly
-    ? head > 0
-      ? `${oldWords[head - 1]} ${replacement}`.trim()
-      : `${replacement} ${oldWords[0]}`.trim()
-    : replacement;
-  if (firstText !== oldWords[firstAt]) {
+  for (const at of [...writes.keys()].sort((a, b) => a - b)) {
+    const word = oldWords[at];
+    const next = writes.get(at) ?? word.word;
+    if (next === word.word) continue;
+    const span = spans[word.span];
     calls.push({
-      start: spans[firstAt].start,
-      end: spans[firstAt].end,
-      text: firstText,
-      oldText: oldWords[firstAt],
-      remove: firstText.length === 0,
-    });
-  }
-  for (let at = Math.max(firstAt + 1, insertOnly ? head : head + 1); at < oldEnd; at += 1) {
-    if (oldWords[at].length === 0) continue;
-    calls.push({
-      start: spans[at].start,
-      end: spans[at].end,
-      text: '',
-      oldText: oldWords[at],
-      remove: true,
+      start: span.start + word.from,
+      end: span.start + word.to,
+      text: next,
+      oldText: word.word,
+      remove: next.length === 0,
     });
   }
   return { calls, refusal: null };
+}
+
+/** One word of the page's own text, and where it sits inside its span. */
+type PageWord = {
+  word: string;
+  /** Index of the span this word is drawn from. */
+  span: number;
+  /** Code points from the start of the span to the start of the word. */
+  from: number;
+  /** Code points from the start of the span to the end of the word. */
+  to: number;
+};
+
+/**
+ * The page's words, each with its own range inside the span it is drawn from.
+ *
+ * A span is usually one word, but not always: a file can draw several words inside
+ * one text-showing operator, and then the span carries the space as well. Keeping
+ * the offset of each word means an edit lands on the word it names, not on the
+ * whole span around it.
+ */
+function pageWords(spans: TextSpan[]): PageWord[] {
+  const out: PageWord[] = [];
+  spans.forEach((span, at) => {
+    const chars = Array.from(span.text);
+    let from = -1;
+    for (let i = 0; i <= chars.length; i += 1) {
+      /* Only a plain space and a tab separate words. A non-breaking space is a
+         character the page draws, so it stays inside the word it belongs to. */
+      const separator = i === chars.length || chars[i] === ' ' || chars[i] === '\t';
+      if (separator) {
+        if (from >= 0) {
+          out.push({ word: chars.slice(from, i).join(''), span: at, from, to: i });
+          from = -1;
+        }
+      } else if (from < 0) {
+        from = i;
+      }
+    }
+  });
+  return out;
+}
+
+/**
+ * The words of the line the editor shows, or the reason they cannot be written.
+ *
+ * The page draws the space between two words as a gap, not as a character, so there
+ * is nowhere for a second space to go. Two spaces in a row are refused rather than
+ * quietly collapsed: collapsing them would change what was typed without saying so.
+ */
+function editedWords(text: string, doubleSpace: string): { words: string[]; refusal: string | null } {
+  const words: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    while (at < text.length && (text[at] === ' ' || text[at] === '\t')) at += 1;
+    if (at >= text.length) break;
+    const from = at;
+    while (at < text.length && text[at] !== ' ' && text[at] !== '\t') at += 1;
+    words.push(text.slice(from, at));
+    let spaces = 0;
+    while (at < text.length && (text[at] === ' ' || text[at] === '\t')) {
+      at += 1;
+      spaces += 1;
+    }
+    if (spaces > 1 && at < text.length) return { words, refusal: doubleSpace };
+  }
+  return { words, refusal: null };
+}
+
+type Alignment = {
+  /** Old word index and the new word index it became, where the text is the same. */
+  pairs: Array<[number, number]>;
+  /** Old words with nothing on the new side. */
+  removed: number[];
+  /** New words with nothing on the old side, and the old word they go in front of. */
+  added: Array<{ before: number; word: number }>;
+};
+
+/**
+ * Match the words that did not change, and leave the rest as insertions and
+ * removals.
+ *
+ * Comparing word by word by position is what rewrites words nobody touched: with
+ * "a b c" edited to "x a b" every position differs, so every word is rewritten and
+ * the formatting of "a" and "b" moves onto words they never belonged to. The
+ * longest common subsequence keeps the words that are still the same words, so the
+ * edit is one insertion and one removal.
+ *
+ * A tie between removing and inserting is settled by removing, which keeps the
+ * change at the end of the stretch rather than at its start.
+ */
+function alignWords(oldWords: string[], newWords: string[]): Alignment {
+  const n = oldWords.length;
+  const m = newWords.length;
+  const table: number[][] = [];
+  for (let i = 0; i <= n; i += 1) table.push(new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      table[i][j] =
+        oldWords[i] === newWords[j]
+          ? table[i + 1][j + 1] + 1
+          : Math.max(table[i + 1][j], table[i][j + 1]);
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  const removed: number[] = [];
+  const added: Array<{ before: number; word: number }> = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (oldWords[i] === newWords[j]) {
+      pairs.push([i, j]);
+      i += 1;
+      j += 1;
+      continue;
+    }
+    if (table[i + 1][j] >= table[i][j + 1]) {
+      removed.push(i);
+      i += 1;
+    } else {
+      added.push({ before: i, word: j });
+      j += 1;
+    }
+  }
+  while (i < n) {
+    removed.push(i);
+    i += 1;
+  }
+  while (j < m) {
+    added.push({ before: n, word: j });
+    j += 1;
+  }
+  return { pairs, removed, added };
+}
+
+/** One call, with the range it really covers once the calls before it are done. */
+export type PlacedCall = {
+  start: number;
+  end: number;
+  text: string;
+  remove: boolean;
+};
+
+/**
+ * The plan's calls with their ranges counted forward.
+ *
+ * Each call is written against the page as it was before the edit started, and every
+ * call before it moved the characters after it by exactly what it added or took
+ * away. The amount is counted in code points, because the page counts characters:
+ * an emoji is one character to the page and two units to JavaScript, and counting
+ * units would put every range after it off by one.
+ */
+export function placeCalls(calls: EditCall[]): PlacedCall[] {
+  let shift = 0;
+  return calls.map((call) => {
+    const start = call.start + shift;
+    const end = call.end + shift;
+    const length = call.remove ? 0 : Array.from(call.text).length;
+    shift += length - (end - start);
+    return { start, end, text: call.text, remove: Boolean(call.remove) };
+  });
 }
 
 /* ------------------------------------------------------- writing a whole box */
@@ -552,13 +722,53 @@ export function applyCalls(bands: EditBand[], calls: EditCall[]): EditBand[] {
   let shift = 0;
   for (const call of ordered) {
     const start = call.start + shift;
-    const index = slots.findIndex((slot) => slot.span.start === start);
+    const end = call.end + shift;
+    /* A call covers a word, and a word is usually a whole span but not always, so
+       the slot is the span that contains the range rather than the span that starts
+       at it. */
+    const index = slots.findIndex((slot) => slot.span.start <= start && end <= slot.span.end);
     if (index < 0) continue;
+    const slot = slots[index];
+    const span = slot.span;
     const length = call.remove ? 0 : Array.from(call.text).length;
-    const delta = length - (slots[index].span.end - slots[index].span.start);
-    if (call.remove) slots.splice(index, 1);
-    else slots[index].span = { ...slots[index].span, end: start + length, text: call.text };
-    for (let at = call.remove ? index : index + 1; at < slots.length; at += 1) {
+    const delta = length - (end - start);
+    const chars = Array.from(span.text);
+    const left = start - span.start;
+    const right = end - span.start;
+    const pieces: Slot[] = [];
+    if (left > 0) {
+      pieces.push({
+        band: slot.band,
+        style: slot.style,
+        span: { start: span.start, end: start, text: chars.slice(0, left).join(''), spaceAfter: false },
+      });
+    }
+    if (length > 0) {
+      pieces.push({
+        band: slot.band,
+        style: slot.style,
+        span: {
+          start,
+          end: start + length,
+          text: call.text,
+          spaceAfter: span.spaceAfter && end === span.end,
+        },
+      });
+    }
+    if (end < span.end) {
+      pieces.push({
+        band: slot.band,
+        style: slot.style,
+        span: {
+          start: start + length,
+          end: span.end + delta,
+          text: chars.slice(right).join(''),
+          spaceAfter: span.spaceAfter,
+        },
+      });
+    }
+    slots.splice(index, 1, ...pieces);
+    for (let at = index + pieces.length; at < slots.length; at += 1) {
       slots[at].span.start += delta;
       slots[at].span.end += delta;
     }

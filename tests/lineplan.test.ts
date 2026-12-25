@@ -12,11 +12,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { splitLineEdit } from '../src/textstyle.ts';
+import { placeCalls, splitLineEdit } from '../src/textstyle.ts';
 import type { TextRun } from '../src/textstyle.ts';
 
 /** A line as the app holds it: one span per word, no page characters for spaces. */
-function line(words: string[]): TextRun[] {
+function line(words: string[], style: Record<string, unknown> = {}): TextRun[] {
   let index = 0;
   const spans = words.map((word, at) => {
     const span = {
@@ -33,7 +33,7 @@ function line(words: string[]): TextRun[] {
       start: 0,
       end: index,
       text: words.join(''),
-      style: {},
+      style,
       spans,
     } as unknown as TextRun,
   ];
@@ -125,4 +125,143 @@ test('a joining backspace and a later edit do not land on each other', () => {
   assert.equal(removals.length, 2, 'the two words it swallowed are removed');
   assert.equal(writes[0].text, 'Rejointhe rst');
   assert.ok(removals.every((call) => call.text === ''), 'a removal carries no text');
+});
+
+/* ------------------------------------------------- what the second review found */
+
+/** A line whose spans are exactly what the page draws: one span may hold two words. */
+function lineOfSpans(texts: string[]): TextRun[] {
+  let index = 0;
+  const spans = texts.map((text, at) => {
+    const span = { start: index, end: index + text.length, text, spaceAfter: at < texts.length - 1 };
+    index += text.length;
+    return span;
+  });
+  return [{ start: 0, end: index, text: texts.join(''), style: {}, spans } as unknown as TextRun];
+}
+
+const plainStyle = { font: 'Plain', fontSize: 10, color: '#000000' };
+const boldStyle = { font: 'Bold', fontSize: 10, color: '#000000' };
+
+test('inserting a word at the front leaves the words after it alone', () => {
+  /* Word by word by position, every word here differs from the one above it, so all
+     three would be rewritten and the formatting of "aa" and "bb" would move onto
+     words nobody touched. The words that are still the same words are matched, so
+     the edit is one insertion and one removal. */
+  const plan = splitLineEdit(line(['aa', 'bb', 'cc']), 'x aa bb', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text, call.remove ?? false]),
+    [
+      [0, 2, 'x aa', false],
+      [4, 6, '', true],
+    ],
+  );
+  assert.ok(
+    !plan.calls.some((call) => call.start === 2),
+    'the word "bb" was rewritten although it did not change',
+  );
+});
+
+test('a span that carries two words is edited at the word inside it', () => {
+  /* The page may draw "foo bar" in one operator. A change to "bar" is a range
+     inside that span, not a rewrite of the span around it. */
+  const plan = splitLineEdit(lineOfSpans(['foo bar', 'baz']), 'foo qux baz', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text]),
+    [[4, 7, 'qux']],
+  );
+  const other = splitLineEdit(lineOfSpans(['foo bar', 'baz']), 'foo bar qux', 'cannot empty');
+  assert.deepEqual(
+    other.calls.map((call) => [call.start, call.end, call.text]),
+    [[7, 10, 'qux']],
+  );
+});
+
+test('two spaces in a row are refused rather than collapsed', () => {
+  const plan = splitLineEdit(line(['aa', 'bb']), 'aa  bb', 'cannot empty');
+  assert.ok(plan.refusal, 'a second space has nowhere to go on the page');
+  assert.deepEqual(plan.calls, []);
+});
+
+test('a non-breaking space stays inside its word', () => {
+  const plan = splitLineEdit(lineOfSpans(['aa\u00a0bb', 'cc']), 'aa\u00a0bb dd', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text]),
+    [[5, 7, 'dd']],
+  );
+});
+
+test('a word that repeats in one style is removed at its own place', () => {
+  const plan = splitLineEdit(line(['the', 'the', 'rest'], plainStyle), 'the rest', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.remove ?? false]),
+    [[3, 6, true]],
+  );
+});
+
+test('a word that repeats in two styles is refused, not guessed', () => {
+  /* "the the rest" with the two "the"s in different faces: removing either one
+     leaves the same words but a different page, and nothing in the line says which
+     was meant. */
+  const styled: TextRun[] = [
+    { start: 0, end: 4, text: 'the ', style: plainStyle, spans: [{ start: 0, end: 3, text: 'the', spaceAfter: true }] },
+    { start: 3, end: 7, text: 'the ', style: boldStyle, spans: [{ start: 3, end: 6, text: 'the', spaceAfter: true }] },
+    { start: 6, end: 10, text: 'rest', style: plainStyle, spans: [{ start: 6, end: 10, text: 'rest' }] },
+  ];
+  const plan = splitLineEdit(styled, 'the rest', 'cannot empty');
+  assert.ok(plan.refusal, 'the edit could fall on either "the"');
+  assert.deepEqual(plan.calls, []);
+});
+
+test('an inserted word takes the formatting of the word before it', () => {
+  const styled: TextRun[] = [
+    { start: 0, end: 3, text: 'ab ', style: plainStyle, spans: [{ start: 0, end: 2, text: 'ab', spaceAfter: true }] },
+    { start: 2, end: 4, text: 'cd', style: boldStyle, spans: [{ start: 2, end: 4, text: 'cd' }] },
+  ];
+  const plan = splitLineEdit(styled, 'ab x cd', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text]),
+    [[0, 2, 'ab x']],
+  );
+  assert.ok(
+    !plan.calls.some((call) => call.start === 2),
+    'the bold word was rewritten, so the insertion did not stay in the plain one',
+  );
+});
+
+test('the shift counts characters, not UTF-16 units', () => {
+  /* The page counts characters. An emoji is one character to the page and two units
+     to JavaScript, so counting units would put the call after it one place off. */
+  const placed = placeCalls([
+    { start: 0, end: 2, text: '\u{1f600}', oldText: 'ab' },
+    { start: 4, end: 6, text: 'cd', oldText: 'cd' },
+  ]);
+  assert.deepEqual(
+    placed.map((call) => [call.start, call.end]),
+    [
+      [0, 2],
+      [3, 5],
+    ],
+  );
+});
+
+test('an arabic word and a removal move the calls after them by their own lengths', () => {
+  const placed = placeCalls([
+    { start: 0, end: 4, text: '\u0645\u0631\u062d\u0628\u0627', oldText: 'word' },
+    { start: 10, end: 12, text: '', oldText: 'zz', remove: true },
+    { start: 20, end: 22, text: 'ok', oldText: 'zz' },
+  ]);
+  assert.deepEqual(
+    placed.map((call) => [call.start, call.end]),
+    [
+      [0, 4],
+      [11, 13],
+      [19, 21],
+    ],
+  );
 });

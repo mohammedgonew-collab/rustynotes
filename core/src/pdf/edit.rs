@@ -2829,6 +2829,70 @@ fn run_codes(items: &[Item]) -> Vec<u16> {
 /// The TJ adjustment that belongs to each code: the number preceding it in the
 /// array, which ISO 32000-1 9.4.4 subtracts from that code's advance. A trailing
 /// number moves the pen past the last code and belongs to no code.
+/// The items a rewritten run is built from, and the one kern that compensates it.
+///
+/// The operator has to advance exactly as much as the one it replaces, so that no
+/// glyph outside the edit moves: the items before the replaced codes, the new codes,
+/// the compensating kern, then the items after them, every TJ adjustment outside the
+/// edit kept as it was written.
+///
+/// The advance of the replaced codes comes from `measure_run`, which counts the TJ
+/// kerns inside the range and refuses when the file gives a code no width. It answers
+/// in page points, and the kern is built in text space, so the run's own device scale
+/// divides it back.
+///
+/// The kern immediately in front of the replaced codes belongs to the gap before
+/// them, and `items_before` keeps it in the output. `measure_run` counts it inside the
+/// range, so it is taken back out here: left in, the compensation counts it twice and
+/// everything after the edit moves by exactly that kern.
+///
+/// # Errors
+///
+/// Returns the measurement's refusal when the run's own advance cannot be measured.
+fn rewritten_items(
+    font: &FontInfo,
+    seg: &Segment,
+    code_start: usize,
+    code_end: usize,
+    new_codes: &[u16],
+    advance_new: f32,
+) -> Result<(Vec<Item>, f32), WidthRefusal> {
+    let device = {
+        let m = seg.device();
+        (m[0] * m[0] + m[1] * m[1]).sqrt()
+    };
+    let lead = kerns_before(&seg.items).get(code_start).copied().unwrap_or(0.0);
+    /* Negative for the usual negative kern, which is what takes the kern back out of
+       the measurement rather than adding it a second time. */
+    let lead_points = lead / 1000.0 * seg.size * seg.horizontal_scale;
+    let measured = measure_run(font, &seg.items, code_start, code_end, seg)?;
+    let advance_old = if device.abs() > 1e-6 {
+        measured / device + lead_points
+    } else {
+        measured + lead_points
+    };
+    let scale = seg.size * seg.horizontal_scale;
+    /* Positive when the replacement is wider: a positive TJ number moves the glyphs
+       after it back to the left, which is the direction that cancels the growth. */
+    let kern = if scale.abs() < 1e-6 {
+        0.0
+    } else {
+        (advance_new - advance_old) * 1000.0 / scale
+    };
+    let mut items: Vec<Item> = items_before(&seg.items, code_start);
+    if !new_codes.is_empty() {
+        items.push(Item::Codes(new_codes.to_vec()));
+    }
+    if kern.abs() > 0.01 {
+        items.push(Item::Kern(kern));
+    }
+    items.extend(items_after(&seg.items, code_end));
+    if items.iter().all(|i| matches!(i, Item::Kern(_))) {
+        items.clear();
+    }
+    Ok((items, kern))
+}
+
 fn kerns_before(items: &[Item]) -> Vec<f32> {
     let mut out = Vec::new();
     let mut pending = 0.0f32;
@@ -3971,28 +4035,17 @@ fn edit_on_doc(
             .iter()
             .map(|c| font.to_unicode.get(c).copied().unwrap_or('\u{fffd}'))
             .collect();
-        /* The operator must keep the advance the old codes draw, and only one
-           measurement in this module knows what that is: `measure_run` counts the TJ
-           kerns inside the span and refuses when the file gives a code no width, where
-           `width_of` ignores the kerns and guesses 500 or 1000 units for a code the file
-           does not measure. A guessed advance moves every glyph after the run, which is
-           how one lam-alef edit shifted its line by six points. `measure_run` answers in
-           page points and the kern is built in text space, so the run's own device scale
-           divides it back. */
-        let device = {
-            let m = seg.device();
-            (m[0] * m[0] + m[1] * m[1]).sqrt()
-        };
-        /* The kern immediately in front of the replaced codes belongs to the gap
-           before them, and `items_before` keeps it in the output. `measure_run`
-           counts it inside the range, so it is taken back out here: left in, the
-           compensation below counts it twice and everything after the edit moves by
-           exactly that kern. */
-        let lead = kerns_before(&seg.items).get(piece.code_start).copied().unwrap_or(0.0);
-        let lead_points = lead / 1000.0 * seg.size * seg.horizontal_scale;
-        let advance_old = match measure_run(font, &seg.items, piece.code_start, piece.code_end, seg) {
-            Ok(points) if device.abs() > 1e-6 => points / device + lead_points,
-            Ok(points) => points + lead_points,
+        let advance_new = if index == 0 { width_new } else { 0.0 };
+        let codes_for_this_run: &[u16] = if index == 0 { &new_codes } else { &[] };
+        let (items, kern) = match rewritten_items(
+            font,
+            seg,
+            piece.code_start,
+            piece.code_end,
+            codes_for_this_run,
+            advance_new,
+        ) {
+            Ok(built) => built,
             Err(refusal) => {
                 return Err(EditError::Refused(Refusal::new(
                     RefusalKind::UnsupportedLayout,
@@ -4000,34 +4053,10 @@ fn edit_on_doc(
                 )))
             }
         };
-        let advance_new = if index == 0 { width_new } else { 0.0 };
-
-        // The operator must advance exactly as much as the one it replaces. The
-        // difference goes into a kern in the same array, so no glyph outside the
-        // selection ever moves and the run needs no room beyond its own.
-        let scale = seg.size * seg.horizontal_scale;
-        let kern = if scale.abs() < 1e-6 {
-            0.0
-        } else {
-            (advance_new - advance_old) * 1000.0 / scale
-        };
 
         let source = if !used_fallback || index > 0 {
-            /* The run's own `TJ` adjustments are part of where its glyphs sit. The
-               rewrite takes the items before the selection, the new codes, the one
-               compensating kern, and the items after the selection, so every
-               adjustment outside the edit survives exactly as it was written. */
-            let mut items: Vec<Item> = items_before(&seg.items, piece.code_start);
-            if index == 0 && !new_codes.is_empty() {
-                items.push(Item::Codes(new_codes.clone()));
-            }
-            if kern.abs() > 0.01 {
-                items.push(Item::Kern(kern));
-            }
-            items.extend(items_after(&seg.items, piece.code_end));
-            if items.iter().all(|i| matches!(i, Item::Kern(_))) {
-                items.clear();
-            }
+            /* The run's own `TJ` adjustments are part of where its glyphs sit, and
+               `rewritten_items` keeps every one of them that lies outside the edit. */
             if items.is_empty() {
                 String::new()
             } else {
@@ -5899,8 +5928,10 @@ mod width_tests {
     /// whole run comes out the same.
     #[test]
     fn a_kerning_pair_on_either_side_of_an_edit_does_not_move_the_tail() {
-        let font = font_simple(&[(0x41, 600.0), (0x42, 500.0), (0x43, 700.0)]);
-        let seg = text_state(10.0, 0.0, 0.0, 1.0);
+        /* The run is A kern(-80) B kern(40) C, and B is what gets replaced. The
+           replacement is built by the production path - `rewritten_items` is the
+           function the write path calls - and then measured as a whole, so this holds
+           the code to its promise rather than to an arithmetic of its own. */
         let before = vec![
             Item::Codes(vec![0x41]),
             Item::Kern(-80.0),
@@ -5908,30 +5939,41 @@ mod width_tests {
             Item::Kern(40.0),
             Item::Codes(vec![0x43]),
         ];
-        let whole = measure_run(&font, &before, 0, 3, &seg).expect("the run measures");
-        let old = measure_run(&font, &before, 1, 2, &seg).expect("the edited code measures");
-        let scale = seg.size * seg.horizontal_scale;
-        assert!(scale.abs() > f32::EPSILON, "the text state must scale");
-
-        // Same width, then wider, then narrower: the tail stays put in all three.
+        let mut seg = text_state(10.0, 0.0, 0.0, 1.0);
+        seg.items = before.clone();
+        let device = {
+            let m = seg.device();
+            (m[0] * m[0] + m[1] * m[1]).sqrt()
+        };
+        let new_codes = vec![0x42u16];
+        // Same width, then wider, then narrower.
         for width in [500.0f32, 600.0, 400.0] {
-            let new_width = width / 1000.0 * seg.size * seg.horizontal_scale;
-            let kern = (new_width - old) * 1000.0 / scale;
-            let after = vec![
-                Item::Codes(vec![0x41]),
-                Item::Kern(-80.0),
-                Item::Codes(vec![0x42]),
-                Item::Kern(kern),
-                Item::Kern(40.0),
-                Item::Codes(vec![0x43]),
-            ];
-            let measured = measure_run(&font, &after, 0, 3, &seg).expect("the rewritten run measures");
+            let font = font_simple(&[(0x41, 600.0), (0x42, width), (0x43, 700.0)]);
+            let whole = measure_run(&font, &before, 0, 3, &seg).expect("the run measures");
+            let width_new = measure_run(&font, &[Item::Codes(new_codes.clone())], 0, 1, &seg)
+                .expect("the replacement measures")
+                / device;
+            let (items, kern) = rewritten_items(&font, &seg, 1, 2, &new_codes, width_new)
+                .expect("the run rewrites");
+            let measured = measure_run(&font, &items, 0, 3, &seg).expect("the rewritten run measures");
             assert!(
                 (measured - whole).abs() < 1e-3,
                 "a replacement {} pt wide moved the line by {} pt",
-                new_width,
+                width_new,
                 measured - whole
             );
+            /* The sign: a wider replacement needs a positive kern, which moves the
+               glyphs after it back to the left, and a narrower one a negative kern.
+               A replacement of exactly the old width needs no kern at all - which is
+               only true because the kern in front of the replaced code is taken back
+               out of the measurement instead of being counted twice. */
+            if width > 500.5 {
+                assert!(kern > 0.0, "a wider replacement took a kern of {kern}");
+            } else if width < 499.5 {
+                assert!(kern < 0.0, "a narrower replacement took a kern of {kern}");
+            } else {
+                assert!(kern.abs() < 0.01, "an unchanged width took a kern of {kern}");
+            }
         }
     }
 

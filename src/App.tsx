@@ -83,7 +83,7 @@ import { rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
-import { applyCalls, boxRange, cssFont, lineModel, pageColours, planBoxEdit, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
+import { applyCalls, boxRange, cssFont, lineModel, pageColours, placeCalls, planBoxEdit, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
 import type { EditBand, TextRun } from './textstyle';
 import { createWriteQueue } from './textwrite';
 import type { WriteQueue, WriteRequest } from './textwrite';
@@ -3985,20 +3985,15 @@ const friendlyFontName = (base: string): string => {
            share one operator in the stream, and the engine refuses two edits over
            the same bytes, so a single call carrying several spans would be refused
            on most real handouts. */
-        let shift = 0;
-        for (const call of plan.calls) {
-          const start = call.start + shift;
-          const end = call.end + shift;
+        for (const call of placeCalls(plan.calls)) {
           if (call.remove) {
-            await api.deletePageText(box.page, [{ start, end }], false);
-            shift -= end - start;
+            await api.deletePageText(box.page, [{ start: call.start, end: call.end }], false);
             continue;
           }
           const result = await api.editPageTextBatch(box.page, [
-            { start, end, new_text: call.text },
+            { start: call.start, end: call.end, new_text: call.text },
           ]);
           reports.push(...((Array.isArray(result) ? result : [result]) as typeof reports));
-          shift += Array.from(call.text).length - (end - start);
         }
         /* Where the page's own characters are now: `applyCalls` moves them by the
            same amounts the engine did, so the next keystroke is planned against the
