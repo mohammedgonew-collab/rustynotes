@@ -435,6 +435,35 @@ pub struct HashAcceptReport {
     pub file_hash: FileHash,
 }
 
+/// One step of a plan: a delete or an edit, applied in the order given.
+///
+/// A delete and the write that follows it are one action to the user - a backspace
+/// that joins two words removes one and rewrites the other - but as two calls they are
+/// two writes, and a failure between them leaves the first one on disk with nothing in
+/// its place. A plan is applied to a scratch copy and the file itself is replaced once,
+/// at the end.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum PlanStep {
+    Delete {
+        ranges: Vec<(usize, usize)>,
+        #[serde(default)]
+        close_gap: bool,
+    },
+    Edit {
+        ranges: Vec<(usize, usize, String)>,
+        #[serde(default)]
+        style: EditStyle,
+    },
+}
+
+/// What one step of a plan did, in the order the steps were given.
+#[derive(Debug, Clone, Serialize)]
+pub enum StepReport {
+    Deleted(Vec<DeleteReport>),
+    Edited(Vec<EditReport>),
+}
+
 impl Session {
     /// Reads and hashes the PDF at `path`, opens it via `PDFium`, caches all page sizes,
     /// and opens its sidecar SQLite database.
@@ -775,6 +804,105 @@ impl Session {
             style,
         )?;
         self.write_document(&bytes)?;
+        Ok(reports)
+    }
+
+    /// Applies a delete and a write as one action: all of it, or none of it.
+    ///
+    /// Each step runs against a scratch copy of the document beside the real file, and
+    /// the real file is replaced once, at the end, through the same atomic rename every
+    /// other write uses. A step that is refused, and a step that fails, removes the
+    /// scratch copy and leaves the document exactly as it was: the file itself is never
+    /// opened for writing before the last step has succeeded, so a crash between two
+    /// steps leaves the file he opened untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::PageOutOfRange`] for a bad page index, [`AppError::Edit`]
+    /// when a step is refused, and [`AppError::Pdf`] / [`AppError::Io`] when the
+    /// document cannot be read or the scratch copy cannot be written. A refusal or a
+    /// failure leaves the document on disk unchanged.
+    pub fn apply_plan(&mut self, page: usize, steps: &[PlanStep]) -> Result<Vec<StepReport>, AppError> {
+        if page >= self.page_count() {
+            return Err(AppError::PageOutOfRange(page));
+        }
+        self.editable()?;
+        if steps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut bytes = std::fs::read(&self.path)?;
+        let scratch = self.plan_scratch_path();
+        let outcome = Self::run_plan(&scratch, page, steps, &mut bytes);
+        /* The scratch copy goes on every exit, the success path included: the only
+           thing that ever reaches his folder is the file itself, through replace_file. */
+        let _ = std::fs::remove_file(&scratch);
+        let reports = outcome?;
+        self.write_document(&bytes)?;
+        Ok(reports)
+    }
+
+    /// A scratch path beside the document, so the final rename stays on one filesystem.
+    fn plan_scratch_path(&self) -> PathBuf {
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let name = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.pdf".to_string());
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        /* The suffix stays `.pdf`: PDFium opens the scratch copy as a document, and a
+           name it will not open is a plan that cannot run. */
+        dir.join(format!(".{name}.rn-plan-{}-{stamp}.tmp.pdf", std::process::id()))
+    }
+
+    /// Runs every step against the scratch copy, carrying the bytes forward.
+    fn run_plan(
+        scratch: &Path,
+        page: usize,
+        steps: &[PlanStep],
+        bytes: &mut Vec<u8>,
+    ) -> Result<Vec<StepReport>, AppError> {
+        let mut reports = Vec::with_capacity(steps.len());
+        for step in steps {
+            std::fs::write(scratch, &bytes[..])?;
+            let document = Document::open(scratch)?;
+            let (next, report) = match step {
+                PlanStep::Delete { ranges, close_gap } => {
+                    let targets: Vec<RunTarget> = ranges
+                        .iter()
+                        .map(|(start, end)| RunTarget { page_index: page, start: *start, end: *end })
+                        .collect();
+                    let mode = if *close_gap { DeleteMode::CloseGap } else { DeleteMode::Empty };
+                    let (next, done) =
+                        edit::delete_ranges_mode(document.pdfium_document(), scratch, page, &targets, mode)?;
+                    (next, StepReport::Deleted(done))
+                }
+                PlanStep::Edit { ranges, style } => {
+                    let targets: Vec<(RunTarget, String)> = ranges
+                        .iter()
+                        .map(|(start, end, text)| {
+                            (RunTarget { page_index: page, start: *start, end: *end }, text.clone())
+                        })
+                        .collect();
+                    let (next, done) = edit::edit_ranges_with_style(
+                        document.pdfium_document(),
+                        scratch,
+                        page,
+                        &targets,
+                        *style,
+                    )?;
+                    (next, StepReport::Edited(done))
+                }
+            };
+            /* The document holds the scratch bytes it was opened with; it has to go
+               before the next step overwrites them. */
+            drop(document);
+            *bytes = next;
+            reports.push(report);
+        }
         Ok(reports)
     }
 
