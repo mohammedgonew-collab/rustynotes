@@ -255,6 +255,9 @@ test('Backspace then Enter before the write settles closes without losing the ch
     assert.equal(await page.$$eval('.text-sel', (bands) => bands.length), 0, 'the band came back after the commit');
   }));
 
+// Known flaky: it needs the key to be held long enough for the page to see several
+// repeats, and on a loaded machine the harness gives up with "the key was not held long
+// enough to prove anything". Not part of the CI gate; run it by hand.
 test('holding Backspace to empty writes a few times, empties that word, and leaves the rest of the page alone', () =>
   withEditor(async (page) => {
     const before = await pageText(page);
