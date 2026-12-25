@@ -334,25 +334,21 @@ export function PageView({
           data-selecting={dragging.current ? 'true' : 'false'}
           onPointerDown={(event) => {
             if (event.button !== 0) return;
-            /* The mode decides what a click can find. Edit mode is for what is drawn
-               on the page - pictures, shapes, rules - so a click there goes to the
-               object picker and never starts a text selection. Every other mode is
-               for text, so a click there never reaches an object. The two used to
-               share a click, which is how a picture's popover opened over a selection
-               he was making in the words. */
-            if (mode === 'edit') {
-              const box = event.currentTarget.getBoundingClientRect();
-              const spot = screenToPdf(event.clientX - box.left, event.clientY - box.top, view);
-              onSelectClear();
-              onObjectClick?.(pageIndex, spot.x, spot.y);
-              return;
-            }
+            /* The word under the pointer wins. Only a click that lands on no word at
+               all asks the page's objects what is under it. This ran the other way
+               round for one build - the mode sent every click to the object picker
+               before the text was ever hit-tested - and text could not be selected at
+               all. The text hit-test is first, always. */
             const index = atPointer(event.clientX, event.clientY);
             pressedAt.current = { x: event.clientX, y: event.clientY };
             if (index == null) {
               onSelectClear();
+              const box = event.currentTarget.getBoundingClientRect();
+              const spot = screenToPdf(event.clientX - box.left, event.clientY - box.top, view);
+              onObjectClick?.(pageIndex, spot.x, spot.y);
               return;
             }
+
             dragging.current = true;
             event.currentTarget.setPointerCapture(event.pointerId);
             onSelectStart(pageIndex, index, event.clientX, event.clientY);
