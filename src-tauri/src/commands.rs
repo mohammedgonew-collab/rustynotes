@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rustynotes_core::app::{
     count_pdf_pages, NoteDraft, NotesPlacement, NotesTextReport, OcrDocumentReport, OcrPageReport,
-    OcrStatus, PageSize, PageWords, RangeExportReport, Session,
+    OcrStatus, PageSize, PageWords, PlanStep, RangeExportReport, Session, StepReport,
 };
 use rustynotes_core::facts::{FileFacts, PageFacts};
 use rustynotes_core::pdf::compress::{self, CompressOptions, CompressOutcome, CompressReport};
@@ -2347,6 +2347,80 @@ pub fn edit_page_text_batch(
     session
         .edit_page_text_batch(page, &ranges, style)
         .map(|reports| reports.into_iter().map(EditReportDto::from).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// One step of a plan, as the front end sends it.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum PlanStepDto {
+    Delete {
+        ranges: Vec<PlanRange>,
+        #[serde(default)]
+        close_gap: bool,
+    },
+    Edit {
+        ranges: Vec<EditRange>,
+    },
+}
+
+/// A character range with no text of its own, for a delete step.
+#[derive(Deserialize)]
+pub struct PlanRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// What one step of a plan did.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum StepReportDto {
+    Deleted { reports: Vec<DeleteReportDto> },
+    Edited { reports: Vec<EditReportDto> },
+}
+
+/// Applies a delete and a write as one action: all of it, or none of it.
+///
+/// The steps run against a scratch copy of the document and the file itself is
+/// replaced once, at the end. A step that is refused writes nothing and the refusal
+/// is returned with the same message a single edit's refusal carries, so the editor
+/// shows it where it shows every other refusal.
+#[tauri::command]
+pub fn apply_plan(
+    state: State<'_, AppState>,
+    page: usize,
+    steps: Vec<PlanStepDto>,
+) -> Result<Vec<StepReportDto>, String> {
+    let steps: Vec<PlanStep> = steps
+        .into_iter()
+        .map(|step| match step {
+            PlanStepDto::Delete { ranges, close_gap } => PlanStep::Delete {
+                ranges: ranges.into_iter().map(|r| (r.start, r.end)).collect(),
+                close_gap,
+            },
+            PlanStepDto::Edit { ranges } => PlanStep::Edit {
+                ranges: ranges.into_iter().map(|e| (e.start, e.end, e.new_text)).collect(),
+                style: EditStyle::default(),
+            },
+        })
+        .collect();
+    let mut guard = state.session.lock().map_err(|_| POISONED.to_string())?;
+    let session = guard.as_mut().ok_or_else(|| NO_DOCUMENT.to_string())?;
+    session
+        .apply_plan(page, &steps)
+        .map(|reports| {
+            reports
+                .into_iter()
+                .map(|report| match report {
+                    StepReport::Deleted(reports) => StepReportDto::Deleted {
+                        reports: reports.into_iter().map(DeleteReportDto::from).collect(),
+                    },
+                    StepReport::Edited(reports) => StepReportDto::Edited {
+                        reports: reports.into_iter().map(EditReportDto::from).collect(),
+                    },
+                })
+                .collect()
+        })
         .map_err(|e| e.to_string())
 }
 

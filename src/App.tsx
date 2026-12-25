@@ -83,7 +83,7 @@ import { rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
-import { applyCalls, boxRange, cssFont, lineModel, pageColours, placeCalls, planBoxEdit, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
+import { applyCalls, boxRange, cssFont, lineModel, pageColours, placeCalls, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
 import type { EditBand, TextRun } from './textstyle';
 import { createWriteQueue } from './textwrite';
 import type { WriteQueue, WriteRequest } from './textwrite';
@@ -3985,15 +3985,14 @@ const friendlyFontName = (base: string): string => {
            share one operator in the stream, and the engine refuses two edits over
            the same bytes, so a single call carrying several spans would be refused
            on most real handouts. */
-        for (const call of placeCalls(plan.calls)) {
-          if (call.remove) {
-            await api.deletePageText(box.page, [{ start: call.start, end: call.end }], false);
-            continue;
-          }
-          const result = await api.editPageTextBatch(box.page, [
-            { start: call.start, end: call.end, new_text: call.text },
-          ]);
-          reports.push(...((Array.isArray(result) ? result : [result]) as typeof reports));
+        /* One plan, one write. A delete and the write that follows it are one action
+           here - the box lost a word and gained another - and two calls were two
+           writes with a window between them: the delete landed, the write was refused,
+           and the line kept the hole. The engine applies every step on a scratch copy
+           and replaces the file once, so a refusal leaves the file as it was. */
+        const outcome = await api.applyPlan(box.page, planSteps(placeCalls(plan.calls)));
+        for (const step of outcome) {
+          if (step.kind === 'edited') reports.push(...(step.reports as typeof reports));
         }
         /* Where the page's own characters are now: `applyCalls` moves them by the
            same amounts the engine did, so the next keystroke is planned against the

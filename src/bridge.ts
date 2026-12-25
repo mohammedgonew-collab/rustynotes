@@ -138,6 +138,16 @@ export type TextEditRange = {
   new_text: string;
 };
 
+/** One step of a plan: a delete or an edit, applied in the order given. */
+export type PlanStep =
+  | { kind: 'delete'; ranges: Array<{ start: number; end: number }>; close_gap?: boolean }
+  | { kind: 'edit'; ranges: TextEditRange[] };
+
+/** What one step of a plan did. */
+export type StepReport =
+  | { kind: 'deleted'; reports: DeleteTextReport[] }
+  | { kind: 'edited'; reports: EditTextResult[] };
+
 /** A picture on a page, as `page_pictures` describes it. */
 export type PagePicture = {
   page_index: number;
@@ -972,6 +982,12 @@ const realApi = {
      and move are page-level settings of one call, not per range. */
   editPageTextBatch: (page: number, edits: TextEditRange[], style?: TextStyleArgs) =>
     invoke<EditTextResult[]>('edit_page_text_batch', { page, edits, ...style }),
+  /* A delete and the write that follows it, as one action: the engine applies the
+     steps on a scratch copy and replaces the file once, so a step that is refused
+     leaves the file exactly as it was. The refusal comes back with the same message
+     a single edit's refusal carries. */
+  applyPlan: (page: number, steps: PlanStep[]) =>
+    invoke<StepReport[]>('apply_plan', { page, steps }),
   /* A run rewritten into the lines a box wraps into: the first line stays in the run,
      every further line is written as its own text object below it, one page line pitch
      down, in the run's own font. All or nothing: a line that would land on text already

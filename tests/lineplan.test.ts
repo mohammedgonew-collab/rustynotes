@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { lineModel, placeCalls, splitLineEdit } from '../src/textstyle.ts';
+import { lineModel, placeCalls, planSteps, splitLineEdit } from '../src/textstyle.ts';
 import type { TextRun } from '../src/textstyle.ts';
 
 /** A line as the app holds it: one span per word, no page characters for spaces. */
@@ -396,5 +396,23 @@ test('a word drawn in two styles is left alone when another word is edited', () 
     plan.calls.map((call) => [call.start, call.end, call.text]),
     [[9, 13, 'rast']],
     'the word drawn in two styles was rewritten instead of being left alone',
+  );
+});
+
+
+test('a box save that deletes a word and writes another is one plan', () => {
+  /* One plan, sent once: the app calls applyPlan with this array, so the delete and the
+     write reach the engine as one operation and the file is replaced once. Two calls
+     were two writes with a window between them. */
+  const plan = splitLineEdit(line(['Rejoin', 'the', 'rest']), 'Rejo rest', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  const steps = planSteps(placeCalls(plan.calls));
+  assert.deepEqual(
+    steps,
+    [
+      { kind: 'edit', ranges: [{ start: 0, end: 6, new_text: 'Rejo' }] },
+      { kind: 'delete', ranges: [{ start: 4, end: 7 }] },
+    ],
+    'the box save did not become one plan with the delete and the write in it',
   );
 });
