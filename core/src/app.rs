@@ -770,13 +770,15 @@ impl Session {
         start: usize,
         end: usize,
         lines: &[String],
+        sources: &[Vec<(usize, usize)>],
     ) -> Result<(EditReport, Vec<edit::AddedLine>), AppError> {
         if page >= self.page_count() {
             return Err(AppError::PageOutOfRange(page));
         }
         self.editable()?;
         let target = RunTarget { page_index: page, start, end };
-        let outcome = edit::wrap_run_into_lines(self.doc.pdfium_document(), &self.path, target, lines)?;
+        let outcome =
+            edit::wrap_run_into_lines_from(self.doc.pdfium_document(), &self.path, target, lines, sources)?;
         self.write_document(&outcome.bytes)?;
         Ok((outcome.report, outcome.added))
     }

@@ -2380,6 +2380,167 @@ fn pieces_for_run(
     Ok(pieces)
 }
 
+/// The runs that draw a range of the page's characters.
+///
+/// The range is a slice of the page's text layer, so it is paired with the stream by
+/// place first and by the characters it spells second, the same way a run is found for
+/// removal. What comes back is one piece per showing operator, which is what a caller
+/// needs to take those codes and no others.
+fn pieces_of_range(
+    pm: &PdfiumChars,
+    positions: &[(f32, f32)],
+    stream: &[StreamChar],
+    blocks: &[Block],
+    fonts: &BTreeMap<String, FontInfo>,
+    from: usize,
+    to: usize,
+    line_baseline: f32,
+    first_of_line: bool,
+) -> Result<Vec<Piece>, EditError> {
+    if from >= to || to > pm.chars.len() {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::MultiRun,
+            "the added line names a range of characters the page does not have",
+        )));
+    }
+    /* A gap between words can be a real space the page draws, or one the reader inserts
+       at a run boundary, so only the words themselves are traced. The gap is then taken
+       from the space codes the run holds in front of its first word, which is where the
+       page keeps it when it draws one. */
+    /* The words of an added line all come from the line the box is on. A range from
+       another line would put words there that the box never held, so it is refused
+       rather than drawn in the wrong place. */
+    let geom = run_geometry(pm, from, to);
+    if (geom.baseline - line_baseline).abs() > 1.5 {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::MultiRun,
+            "a word of the added line is on another line of the page, not in the box",
+        )));
+    }
+    let chars = &pm.kinds[from..to];
+    let first = chars.iter().position(|c| !c.is_whitespace());
+    let last = chars.iter().rposition(|c| !c.is_whitespace());
+    let (Some(first), Some(last)) = (first, last) else {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::MultiRun,
+            "the added line names a gap the page does not draw",
+        )));
+    };
+    let (from_words, to_words) = (from + first, from + last + 1);
+    let pairing = locate_by_position(stream, positions, pm, from_words, to_words, true)
+        .or_else(|| locate_by_position(stream, positions, pm, from_words, to_words, false));
+    let Some(pairing) = pairing else {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::MultiRun,
+            "the words of the added line cannot be traced back to the runs that draw them",
+        )));
+    };
+    let mut pieces = pieces_for_run(&pairing.matched, stream, blocks, fonts)?;
+    /* A word the page draws in two runs is a word whose glyphs are split across two
+       fonts. Taking it whole would mean choosing which run draws it, and either choice
+       is a substitution, so it is refused and the reason names the word. Whether the two
+       characters are in one word is read from the page's own characters: a space between
+       them makes it a word gap, and no space makes it one word drawn twice. */
+    let nonspace: Vec<usize> = (from_words..to_words).filter(|i| !is_spaceish(pm.kinds[*i])).collect();
+    if nonspace.len() == pairing.matched.len() {
+        for pair in 0..nonspace.len().saturating_sub(1) {
+            let (this, next) = (nonspace[pair], nonspace[pair + 1]);
+            if next == this + 1
+                && stream[pairing.matched[pair]].segment != stream[pairing.matched[pair + 1]].segment
+            {
+                let mut from = this;
+                while from > from_words && !is_spaceish(pm.kinds[from - 1]) {
+                    from -= 1;
+                }
+                let mut to = next;
+                while to + 1 < to_words && !is_spaceish(pm.kinds[to + 1]) {
+                    to += 1;
+                }
+                let word: String = pm.kinds[from..=to].iter().collect();
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::MultiRun,
+                    format!("the word {word:?} is drawn by two runs, so its glyphs cannot be taken whole"),
+                )));
+            }
+        }
+    }
+    /* A range that follows another one takes the gap in front of it, unless it is the
+       line's first range: a line starts at the box's own left edge. */
+    if !first_of_line && from_words > 0 && is_spaceish(pm.kinds[from_words - 1]) {
+        if let Some(first) = pieces.first_mut() {
+            let seg = &blocks[first.block].segments[first.segment];
+            if let Some(font) = fonts.get(&seg.font) {
+                let codes = seg.codes();
+                while first.code_start > 0
+                    && matches!(font.to_unicode.get(&codes[first.code_start - 1]), Some(' ') | Some('\u{a0}'))
+                {
+                    first.code_start -= 1;
+                }
+            }
+        }
+    }
+    /* Every slice after the first takes the gap in front of it from its own run's space
+       codes, which is where the page keeps a word gap. A line whose words all come from
+       one run has no such boundary, so nothing changes for it. */
+    let mut last: Option<(usize, usize)> = None;
+    for (index, k) in pairing.matched.iter().enumerate() {
+        let sc = &stream[*k];
+        let segment = (sc.block, sc.segment);
+        let changed = last != Some(segment);
+        last = Some(segment);
+        if !changed || index == 0 {
+            continue;
+        }
+        let gap = (nonspace[index - 1] + 1..nonspace[index]).any(|at| is_spaceish(pm.kinds[at]));
+        if !gap {
+            continue;
+        }
+        let Some(piece) = pieces
+            .iter_mut()
+            .find(|p| p.block == sc.block && p.segment == sc.segment && p.code_start <= sc.code_index && sc.code_index < p.code_end)
+        else {
+            continue;
+        };
+        let seg = &blocks[piece.block].segments[piece.segment];
+        if let Some(font) = fonts.get(&seg.font) {
+            let codes = seg.codes();
+            while piece.code_start > 0
+                && matches!(font.to_unicode.get(&codes[piece.code_start - 1]), Some(' ') | Some('\u{a0}'))
+            {
+                piece.code_start -= 1;
+            }
+        }
+    }
+    Ok(pieces)
+}
+
+/// The width of a line
+/// The width of a line assembled from several runs, in page points.
+fn measure_slices(
+    blocks: &[Block],
+    fonts: &BTreeMap<String, FontInfo>,
+    slices: &[(usize, usize, usize, usize)],
+) -> Result<f32, WidthRefusal> {
+    let mut total = 0.0f32;
+    for (block, segment, from, to) in slices {
+        let seg = &blocks[*block].segments[*segment];
+        let Some(font) = fonts.get(&seg.font) else {
+            return Err(WidthRefusal::new(
+                WidthRefusalKind::NoWidth,
+                format!("{}: the run's font is not on the page", seg.font),
+            ));
+        };
+        let codes = seg.codes();
+        let to = (*to).min(codes.len());
+        let from = (*from).min(to);
+        if from == to {
+            continue;
+        }
+        total += measure_run(font, &seg.items, from, to, seg)?;
+    }
+    Ok(total)
+}
+
 fn width_of(font: &FontInfo, codes: &[u16], seg: &Segment, text: &str) -> f32 {
     let mut total = 0.0;
     for c in codes {
@@ -3233,6 +3394,7 @@ fn edit_on_doc(
     all_moves: &mut Vec<Move>,
     all_expected: &mut Vec<ExpectedMove>,
     extra_lines: &[String],
+    sources: &[Vec<(usize, usize)>],
     added: &mut Vec<AddedLine>,
 ) -> Result<EditReport, EditError> {
     if !delete && new_text.trim().is_empty() {
@@ -3774,52 +3936,77 @@ fn edit_on_doc(
             /* The line's codes come from the run itself: its words are the run's own
                words, so the glyphs are the run's own glyphs. Nothing is looked up by
                character, which is the one lookup a subset cannot always answer. */
-            /* The line's codes come from the run that draws them: its words are the
-               run's own words, so its glyphs are the run's own glyphs. Nothing here is
-               looked up by character, which is the one lookup a subset cannot answer. */
-            let run_codes = tail_seg.codes();
-            /* The run's own trailing spaces are not part of the words: the text layer
-               stops at the last character, while the showing operator may end with a
-               space code. They are dropped before the line is matched against the run. */
-            let mut end = run_codes.len();
-            while end > 0
-                && tail_font
-                    .to_unicode
-                    .get(&run_codes[end - 1])
-                    .map_or(false, |c| c.is_whitespace())
-            {
-                end -= 1;
-            }
-            let want: Vec<char> = line.chars().collect();
-            let mut cut = end;
-            let mut left = want.len();
-            while left > 0 && cut > 0 {
-                cut -= 1;
-                match tail_font.to_unicode.get(&run_codes[cut]).copied() {
-                    Some(character) if character == want[left - 1] => left -= 1,
-                    Some(_) => {
-                        return Err(EditError::Refused(Refusal::new(
-                            RefusalKind::UnsupportedLayout,
-                            "the added line is not the run's own words, so its glyphs cannot be taken from the run",
-                        )));
+            /* The line's codes come from the runs that draw its words. When the caller
+               says which page characters each word is, every one of them is traced back
+               to the run and the code that draws it - the page's own glyphs, in the
+               page's own fonts. Without that, the line is taken as the run's own tail,
+               which is the case of a box whose words all come from one run. */
+            let ranges: Vec<(usize, usize)> = sources.get(at).cloned().unwrap_or_default();
+            let mut slices: Vec<(usize, usize, usize, usize)> = Vec::new();
+            if ranges.is_empty() {
+                let run_codes = tail_seg.codes();
+                let mut end = run_codes.len();
+                while end > 0
+                    && tail_font
+                        .to_unicode
+                        .get(&run_codes[end - 1])
+                        .map_or(false, |c| c.is_whitespace())
+                {
+                    end -= 1;
+                }
+                let want: Vec<char> = line.chars().collect();
+                let mut cut = end;
+                let mut left = want.len();
+                while left > 0 && cut > 0 {
+                    cut -= 1;
+                    match tail_font.to_unicode.get(&run_codes[cut]).copied() {
+                        Some(character) if character == want[left - 1] => left -= 1,
+                        Some(_) => {
+                            return Err(EditError::Refused(Refusal::new(
+                                RefusalKind::UnsupportedLayout,
+                                "the added line is not the run's own words, so its glyphs cannot be taken from the run",
+                            )))
+                        }
+                        None => left -= 1,
                     }
-                    None => left -= 1,
+                }
+                if left != 0 {
+                    return Err(EditError::Refused(Refusal::new(
+                        RefusalKind::UnsupportedLayout,
+                        "the added line is not the run's own words, so its glyphs cannot be taken from the run",
+                    )));
+                }
+                slices.push((last.block, last.segment, cut, run_codes.len()));
+            } else {
+                for (at, (from, to)) in ranges.iter().enumerate() {
+                    /* A gap in front of this range is drawn by the run the range
+                       starts in, as the space code before its first word: that is the
+                       only place the page keeps it. */
+                    for piece in pieces_of_range(&pm, &positions, &stream, &blocks, &fonts, *from, *to, geom.baseline, at == 0)? {
+                        slices.push((piece.block, piece.segment, piece.code_start, piece.code_end));
+                    }
                 }
             }
-            if left != 0 {
-                return Err(EditError::Refused(Refusal::new(
-                    RefusalKind::UnsupportedLayout,
-                    "the added line is not the run's own words, so its glyphs cannot be taken from the run",
-                )));
-            }
-            let codes: Vec<u16> = run_codes[cut..].to_vec();
-            let width_page = measure_run(tail_font, &[Item::Codes(codes.clone())], 0, codes.len(), tail_seg)
-                .map_err(|refusal| {
-                    EditError::Refused(Refusal::new(
+            /* Every slice must come from a run at the same size as the line it is set
+               in: a line assembled from two sizes is not the line the box asked for. */
+            for (block, segment, _, _) in &slices {
+                let seg = &blocks[*block].segments[*segment];
+                if (seg.size - tail_seg.size).abs() > 0.01 {
+                    return Err(EditError::Refused(Refusal::new(
                         RefusalKind::UnsupportedLayout,
-                        format!("the added line's own width cannot be measured: {refusal}"),
-                    ))
-                })?;
+                        format!(
+                            "the added line takes words set at {:.2}pt and at {:.2}pt, so it cannot be one line",
+                            tail_seg.size, seg.size
+                        ),
+                    )));
+                }
+            }
+            let width_page = measure_slices(&blocks, &fonts, &slices).map_err(|refusal| {
+                EditError::Refused(Refusal::new(
+                    RefusalKind::UnsupportedLayout,
+                    format!("the added line's own width cannot be measured: {refusal}"),
+                ))
+            })?;
             let (resource, two_byte, used_fallback) = (tail_seg.font.clone(), tail_font.two_byte, false);
             let missing_char: Option<char> = None;
             let baseline = geom.baseline - pitch * (at + 1) as f32;
@@ -3862,18 +4049,49 @@ fn edit_on_doc(
             /* The object is written where the block's own graphics state is still in
                force, so its place is given in the block's text space: the inverse of the
                page transform turns the place on the page into the numbers `Tm` takes. */
-            let (tx, ty) = inverse_point(tail_seg.ctm, geom.x0, baseline);
-            objects.push_str(&format!(
-                "q BT /{} {} Tf 1 0 0 1 {:.4} {:.4} Tm {} Tj ET Q\n",
-                resource,
-                tail_seg.size,
-                tx,
-                ty,
-                format_codes(&codes, two_byte)
-            ));
+            /* One object per run the line draws from, chained along the baseline: each
+               keeps its own font resource and its own codes, so a line that takes a bold
+               word from the run beside it stays the page's own type. */
+            let mut cursor = geom.x0;
+            let mut body = String::new();
+            let mut used: Vec<String> = Vec::new();
+            for (block, segment, from, to) in &slices {
+                let seg = &blocks[*block].segments[*segment];
+                let font = fonts
+                    .get(&seg.font)
+                    .ok_or_else(|| EditError::Pdf("font missing".to_string()))?;
+                let all = seg.codes();
+                let to = (*to).min(all.len());
+                let from = (*from).min(to);
+                if from == to {
+                    continue;
+                }
+                let part = all[from..to].to_vec();
+                let advance = measure_run(font, &seg.items, from, to, seg).map_err(|refusal| {
+                    EditError::Refused(Refusal::new(
+                        RefusalKind::UnsupportedLayout,
+                        format!("a word of the added line cannot be measured: {refusal}"),
+                    ))
+                })?;
+                let (tx, ty) = inverse_point(seg.ctm, cursor, baseline);
+                body.push_str(&format!(
+                    "/{} {} Tf 1 0 0 1 {:.4} {:.4} Tm {} Tj ",
+                    seg.font,
+                    seg.size,
+                    tx,
+                    ty,
+                    format_codes(&part, font.two_byte)
+                ));
+                if used.last().map_or(true, |last| *last != seg.font) {
+                    used.push(seg.font.clone());
+                }
+                cursor += advance;
+            }
+            objects.push_str(&format!("q BT {}ET Q\n", body));
             added.push(AddedLine {
                 text: line.clone(),
                 font: resource,
+                fonts: used,
                 font_size: tail_seg.size,
                 baseline,
                 rect: ink,
@@ -4400,6 +4618,7 @@ pub fn edit_text_with_style(
         &mut moves,
         &mut expected,
         &[],
+        &[],
         &mut Vec::new(),
     )?;
     if replacements.is_empty() {
@@ -4463,6 +4682,7 @@ pub fn edit_ranges_with_style(
             &mut moves,
             &mut expected,
             &[],
+            &[],
             &mut Vec::new(),
         )
         .map_err(|err| with_range(index, err))?;
@@ -4485,6 +4705,9 @@ pub struct AddedLine {
     pub text: String,
     /// Font resource the line was drawn with: the run's own, or the bundled face.
     pub font: String,
+    /// Every font resource the line draws from, in drawing order. A line that takes
+    /// words from two runs has two, and each is drawn with its own resource and codes.
+    pub fonts: Vec<String>,
     /// Size in points, as the run's own text space gives it.
     pub font_size: f32,
     /// Baseline in unrotated page space, y.
@@ -4530,6 +4753,28 @@ pub fn wrap_run_into_lines(
     target: RunTarget,
     lines: &[String],
 ) -> Result<LineWrapOutcome, EditError> {
+    wrap_run_into_lines_from(document, pdf_path, target, lines, &[])
+}
+
+/// Rewrites one run into the first of `lines`, with every following line assembled from
+/// the page characters `sources` names for it.
+///
+/// `sources[i]` lists the page character ranges that draw `lines[i + 1]`, in reading
+/// order. A line whose words come from more than one run is drawn as one text object per
+/// run, each with that run's own font resource and glyph codes. An empty entry means the
+/// line is the run's own tail.
+///
+/// # Errors
+///
+/// Same as [`wrap_run_into_lines`], and [`RefusalKind::MultiRun`] when a range cannot be
+/// traced to the run that draws it.
+pub fn wrap_run_into_lines_from(
+    document: &PdfDocument<'_>,
+    pdf_path: &Path,
+    target: RunTarget,
+    lines: &[String],
+    sources: &[Vec<(usize, usize)>],
+) -> Result<LineWrapOutcome, EditError> {
     if lines.is_empty() || lines[0].trim().is_empty() {
         return Err(EditError::Refused(Refusal::new(
             RefusalKind::EmptyText,
@@ -4554,6 +4799,7 @@ pub fn wrap_run_into_lines(
         &mut moves,
         &mut expected,
         &lines[1..],
+        sources,
         &mut added,
     )?;
     if replacements.is_empty() {
@@ -4708,6 +4954,7 @@ pub fn delete_ranges_mode(
             &mut replacements,
             &mut moves,
             &mut expected,
+            &[],
             &[],
             &mut Vec::new(),
         ) {

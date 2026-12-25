@@ -219,6 +219,9 @@ export type AddedLine = {
   text: string;
   /** Font resource the line was drawn with: the run's own, or the bundled face. */
   font: string;
+  /** Every font resource the line draws from, in drawing order. Two when its words
+      come from two runs; each part is drawn with its own resource and codes. */
+  fonts: string[];
   font_size: number;
   /** Baseline in unrotated page space. */
   baseline: number;
@@ -961,8 +964,15 @@ const realApi = {
      every further line is written as its own text object below it, one page line pitch
      down, in the run's own font. All or nothing: a line that would land on text already
      on the page is refused and nothing is written. */
-  wrapPageLines: (page: number, start: number, end: number, lines: string[]) =>
-    invoke<WrapLinesResult>('wrap_page_lines', { page, start, end, lines }),
+  wrapPageLines: (
+    page: number,
+    start: number,
+    end: number,
+    lines: string[],
+    /* Per line below the box, the page character ranges that draw its words. A line
+       whose words come from more than one run lists each of them. */
+    sources: [number, number][][] = [],
+  ) => invoke<WrapLinesResult>('wrap_page_lines', { page, start, end, lines, sources }),
   /* closeGap true pulls the blocks below up by the returned shift. */
   deletePageText: (page: number, ranges: { start: number; end: number }[], closeGap: boolean) =>
     invoke<DeleteTextReport[]>('delete_page_text', { page, ranges, closeGap }),

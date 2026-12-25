@@ -1311,7 +1311,13 @@ export function createMockApi() {
         report,
       };
     },
-    async wrapPageLines(page: number, start: number, end: number, lines: string[]) {
+    async wrapPageLines(
+      page: number,
+      start: number,
+      end: number,
+      lines: string[],
+      _sources: [number, number][][] = [],
+    ) {
       /* The mock writes the first line through the same path an edit takes and reports
          the rest where the engine would put them: one page pitch (30.24pt) below. */
       const refuse = (globalThis as unknown as { __editRefuse?: string }).__editRefuse;
@@ -1324,6 +1330,7 @@ export function createMockApi() {
         return {
           text,
           font: report.font,
+          fonts: [report.font],
           font_size: report.font_size,
           baseline,
           rect: [report.rect_old[0], baseline - 3, report.rect_old[2], baseline + 10] as [

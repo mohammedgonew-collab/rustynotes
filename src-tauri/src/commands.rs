@@ -2287,6 +2287,8 @@ pub fn edit_page_text_batch(
 pub struct AddedLineDto {
     pub text: String,
     pub font: String,
+    /// Every font resource the line draws from, in drawing order.
+    pub fonts: Vec<String>,
     pub font_size: f32,
     pub baseline: f32,
     pub rect: [f32; 4],
@@ -2314,11 +2316,12 @@ pub fn wrap_page_lines(
     start: usize,
     end: usize,
     lines: Vec<String>,
+    sources: Vec<Vec<(usize, usize)>>,
 ) -> Result<WrapLinesDto, String> {
     let mut guard = state.session.lock().map_err(|_| POISONED.to_string())?;
     let session = guard.as_mut().ok_or_else(|| NO_DOCUMENT.to_string())?;
     session
-        .wrap_page_lines(page, start, end, &lines)
+        .wrap_page_lines(page, start, end, &lines, &sources)
         .map(|(report, added)| WrapLinesDto {
             report: EditReportDto::from(report),
             added: added
@@ -2326,6 +2329,7 @@ pub fn wrap_page_lines(
                 .map(|line| AddedLineDto {
                     text: line.text,
                     font: line.font,
+                    fonts: line.fonts,
                     font_size: line.font_size,
                     baseline: line.baseline,
                     rect: line.rect,

@@ -3186,13 +3186,22 @@ export default function App() {
            written second. */
         let wroteLines = false;
         if (extra > 0) {
-          const lines = now.slice(owned).map((band) => wordsOfBand(drag.words, band).join(' '));
+          const extraBands = now.slice(owned);
+          const lines = extraBands.map((band) => wordsOfBand(drag.words, band).join(' '));
+          /* Which page characters draw each new line's words. The engine takes the
+             glyphs from those runs and from no other, so a line that carries a word
+             set in a second run keeps that run's font, size and codes. */
+          const spans = charRanges(chars, drag.words, { page, bands: extraBands });
+          const sources: [number, number][][] = extraBands.map((_, at) => {
+            const span = spans[at];
+            return span ? [[span.start, span.end] as [number, number]] : [];
+          });
           const carried = before[owned];
           if (!carried) {
             setFlash({ text: strings.editTextNoRange, tone: 'error' });
             return;
           }
-          const wrapped = await api.wrapPageLines(page, carried.start, carried.end, lines);
+          const wrapped = await api.wrapPageLines(page, carried.start, carried.end, lines, sources);
           wroteLines = wrapped.added.length > 0;
           forgetChars(page);
         }
