@@ -72,6 +72,10 @@ export interface PageViewProps {
     fontStyle: 'italic' | 'normal';
     /** True when the box has several lines, so Enter types instead of saving. */
     multiline?: boolean;
+    /** The page behind the box with the line's own characters removed, and where it
+        sits as percentages of the page box. */
+    patchUrl?: string;
+    patchBox?: { left: number; top: number; width: number; height: number };
     caret: number;
     /** Which box this is, so the caret is put down again when he steps to another. */
     focusKey?: number;
@@ -310,6 +314,24 @@ export function PageView({
       {/* The strip of page redrawn after an edit, painted over the page it came from.
           It is placed in percentages of the page's own box, so the page and the tile
           scale together: a zoom or a scroll cannot move one without the other. */}
+      {/* The page behind the line he is editing, drawn again with that line's own
+          characters cut out. It covers the page's glyphs with the page itself, so the
+          line cannot be drawn twice whatever colour the paper is. */}
+      {edit && edit.page === pageIndex && edit.patchUrl && edit.patchBox ? (
+        <img
+          className="page__patch"
+          src={edit.patchUrl}
+          alt=""
+          draggable={false}
+          style={{
+            left: `${edit.patchBox.left}%`,
+            top: `${edit.patchBox.top}%`,
+            width: `${edit.patchBox.width}%`,
+            height: `${edit.patchBox.height}%`,
+          }}
+        />
+      ) : null}
+
       {data?.tile ? (
         <img
           className="page__tile"
@@ -484,7 +506,7 @@ export function PageView({
 
       {edit && edit.page === pageIndex && (
         <InlineTextEditor
-          patchColour={patchColour}
+          patchColour={edit.patchUrl ? null : patchColour}
           left={bboxToScreen(edit.rect, view).left}
           top={bboxToScreen(edit.rect, view).top}
           width={bboxToScreen(edit.rect, view).width}

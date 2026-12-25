@@ -101,6 +101,7 @@ pub fn run() {
             commands::drop_parked,
             commands::page_url,
             commands::page_tile_url,
+            commands::suppressed_tile_url,
             commands::page_words,
             commands::page_chars,
             commands::edit_page_text,

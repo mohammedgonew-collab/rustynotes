@@ -585,6 +585,34 @@ pub fn page_tile_url(
 }
 
 #[tauri::command]
+pub fn suppressed_tile_url(
+    state: State<'_, AppState>,
+    page: usize,
+    start: usize,
+    end: usize,
+    width: u32,
+    x: u32,
+    y: u32,
+    tile_width: u32,
+    tile_height: u32,
+) -> String {
+    let version = state
+        .session
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|session| session.render_generation()))
+        .unwrap_or(0);
+    let query = format!(
+        "start={start}&end={end}&w={width}&x={x}&y={y}&tw={tile_width}&th={tile_height}&v={version}"
+    );
+    if cfg!(windows) {
+        format!("http://rnpage.localhost/suppressed/{page}?{query}")
+    } else {
+        format!("rnpage://localhost/suppressed/{page}?{query}")
+    }
+}
+
+#[tauri::command]
 pub fn page_words(state: State<'_, AppState>, page: usize) -> Result<PageWords, String> {
     let guard = state.session.lock().map_err(|_| POISONED.to_string())?;
     let session = guard.as_ref().ok_or_else(|| NO_DOCUMENT.to_string())?;
@@ -2108,7 +2136,7 @@ pub fn page_response(app: &AppHandle, uri: &Uri) -> Response<Vec<u8>> {
         None => return not_found(StatusCode::BAD_REQUEST, "bad page path"),
     };
     let width = parse_width(uri.query()).unwrap_or(1200);
-    let tile = if uri.path().starts_with("/tile/") {
+    let tile = if uri.path().starts_with("/tile/") || uri.path().starts_with("/suppressed/") {
         let query = uri.query();
         match (
             parse_query_u32(query, "x"),
@@ -2128,6 +2156,21 @@ pub fn page_response(app: &AppHandle, uri: &Uri) -> Response<Vec<u8>> {
         None
     };
 
+    /* The strip the editor draws behind the line it is editing: the page rendered with
+       that line's own characters cut out of a scratch copy, so the page's glyphs cannot
+       show through the box whatever colour its paper is. */
+    let suppressed = if uri.path().starts_with("/suppressed/") {
+        match (
+            parse_query_u32(uri.query(), "start"),
+            parse_query_u32(uri.query(), "end"),
+        ) {
+            (Some(start), Some(end)) if end > start => Some((start as usize, end as usize)),
+            _ => return not_found(StatusCode::BAD_REQUEST, "bad suppressed range"),
+        }
+    } else {
+        None
+    };
+
     let state = app.state::<AppState>();
     let guard = match state.session.lock() {
         Ok(g) => g,
@@ -2138,11 +2181,15 @@ pub fn page_response(app: &AppHandle, uri: &Uri) -> Response<Vec<u8>> {
         None => return not_found(StatusCode::SERVICE_UNAVAILABLE, NO_DOCUMENT),
     };
 
-    let answer = match tile {
-        Some(tile) => session
+    let answer = match (suppressed, tile) {
+        (Some((start, end)), Some(tile)) => session
+            .suppressed_tile_png(page, width, start, end, tile)
+            .map(|tile| tile.png),
+        (Some(_), None) => session.page_png(page, width),
+        (None, Some(tile)) => session
             .page_tile_png(page, width, tile)
             .map(|tile| tile.png),
-        None => session.page_png(page, width),
+        (None, None) => session.page_png(page, width),
     };
     match answer {
         Ok(bytes) => Response::builder()

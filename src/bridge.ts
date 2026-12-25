@@ -841,6 +841,29 @@ const realApi = {
     tileHeight: number,
   ) =>
     invoke<string>('page_tile_url', { page, width, x, y, tileWidth, tileHeight }),
+  /* The same box, drawn from a scratch copy of the page with one range of text cut out:
+     what the editor puts behind the line it is editing, so the page's own glyphs for
+     that line cannot show through the box. */
+  suppressedTileUrl: (
+    page: number,
+    start: number,
+    end: number,
+    width: number,
+    x: number,
+    y: number,
+    tileWidth: number,
+    tileHeight: number,
+  ) =>
+    invoke<string>('suppressed_tile_url', {
+      page,
+      start,
+      end,
+      width,
+      x,
+      y,
+      tileWidth,
+      tileHeight,
+    }),
   pageWords: (page: number) => invoke<PageWords>('page_words', { page }),
   pageChars: (page: number) => invoke<PageChar[]>('page_chars', { page }),
   /* The handouts folder changed under us. Rust watches it and sends the files that

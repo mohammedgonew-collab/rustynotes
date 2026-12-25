@@ -1085,6 +1085,11 @@ export function createMockApi() {
         elapsed_ms: Date.now() - started,
       };
     },
+    /* The browser preview has no page protocol, so the strip the editor would draw
+       behind the line is empty and the editor keeps the sampled paper colour. */
+    async suppressedTileUrl() {
+      return '';
+    },
     async pageUrl(page: number, _width: number) {
       return build(page).svg;
     },

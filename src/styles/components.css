@@ -314,6 +314,17 @@ button.cluster__value:hover:not(:disabled) {
   -webkit-user-drag: none;
 }
 
+/* The strip the editor draws behind the line it is editing: the page with that line's
+   own characters cut out, so the glyphs underneath cannot show through the box whatever
+   colour the paper is. Placed like the write strip, in percentages of the page. */
+.page__patch {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
 /* The anchored word the editor is attached to: a soft amber wash with a glow
    that reads on a white page without obscuring the text. */
 .word-select {

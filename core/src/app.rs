@@ -1173,6 +1173,46 @@ impl Session {
         })
     }
 
+    /// Renders `page` with one range of text removed, and encodes `tile` of it.
+    ///
+    /// This is the strip the editor draws behind the line it is editing: the page as it
+    /// looks without that line, so the page's own glyphs cannot show through the box.
+    /// The range is cut out of a scratch copy, so the open document is untouched and the
+    /// strip carries whatever paper the page really has.
+    pub fn suppressed_tile_png(
+        &self,
+        page: usize,
+        width_px: u32,
+        start: usize,
+        end: usize,
+        tile: TileRect,
+    ) -> Result<PageTile, AppError> {
+        self.check_page(page)?;
+        if width_px == 0 {
+            return Err(AppError::Pdf(PdfError::RenderFailed(page)));
+        }
+        if tile.width == 0 || tile.height == 0 {
+            return Err(AppError::Png("a tile needs a width and a height".to_owned()));
+        }
+        let clamped_width = width_px.clamp(MIN_RENDER_WIDTH_PX, MAX_RENDER_WIDTH_PX);
+        let rendered = crate::pdf::edit::render_without_range(
+            &self.render_path,
+            page,
+            start,
+            end,
+            clamped_width,
+            tile,
+        )?;
+        let png = encode_rgba_png(rendered.width_px, rendered.height_px, &rendered.rgba)?;
+        Ok(PageTile {
+            x: tile.x,
+            y: tile.y,
+            width: rendered.width_px,
+            height: rendered.height_px,
+            png,
+        })
+    }
+
     /// Returns all notes attached to `page` for this session's file hash.
     pub fn notes_for_page(&self, page: usize) -> Result<Vec<Note>, AppError> {
         self.check_page(page)?;

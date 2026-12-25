@@ -179,6 +179,11 @@ type TextEditState = {
   fontPoints: number;
   /** The run's own face, so the caret matches the page. */
   fontFamily: string;
+  /** The page behind the box with the line's own characters removed, and where it sits
+      as percentages of the page box. Absent until the strip arrives, and on a page whose
+      strip could not be drawn. */
+  patchUrl?: string;
+  patchBox?: { left: number; top: number; width: number; height: number };
   fontWeight: number;
   fontStyle: 'italic' | 'normal';
   /** The runs the editor covers, in order, with their share of the text. */
@@ -3767,6 +3772,59 @@ export default function App() {
         error: null,
         cameFrom: mode,
       });
+      /* The page behind the box, drawn again with the line's own characters cut out of a
+         scratch copy. Without it the page's glyphs stay visible under the editor and the
+         line is drawn twice; a sampled colour cannot cover them on paper that is not one
+         flat colour, and this can, because it is the page. */
+      {
+        const serial = editSerial.current;
+        const size = doc?.pages?.[sel.page];
+        const firstRun = runs[0];
+        const lastRun = runs[runs.length - 1];
+        if (size && firstRun && lastRun) {
+          const width = renderWidthFor();
+          const heightPx = Math.max(1, Math.round((width * size.height) / size.width));
+          const scale = width / size.width;
+          const pad = 2;
+          const x = Math.max(0, Math.floor((runRect.x0 - pad) * scale));
+          const y = Math.max(0, Math.floor((size.height - runRect.y1 - pad) * scale));
+          const right = Math.min(width, Math.ceil((runRect.x1 + pad) * scale));
+          const bottom = Math.min(heightPx, Math.ceil((size.height - runRect.y0 + pad) * scale));
+          if (right > x && bottom > y) {
+            void api
+              .suppressedTileUrl(
+                sel.page,
+                firstRun.start,
+                lastRun.end,
+                width,
+                x,
+                y,
+                right - x,
+                bottom - y,
+              )
+              .then((url) =>
+                setTextEdit((current) =>
+                  current && current.serial === serial
+                    ? {
+                        ...current,
+                        patchUrl: url,
+                        patchBox: {
+                          left: (x / width) * 100,
+                          top: (y / heightPx) * 100,
+                          width: ((right - x) / width) * 100,
+                          height: ((bottom - y) / heightPx) * 100,
+                        },
+                      }
+                    : current,
+                ),
+              )
+              .catch(() => {
+                /* No strip: the editor keeps the sampled paper colour it had before, and
+                   the line is still editable. */
+              });
+          }
+        }
+      }
       setBarAt(null);
     } catch (reason) {
       setFlash({ text: String(reason), tone: 'error' });
@@ -3776,6 +3834,8 @@ export default function App() {
     mode,
     pageCache,
     loadChars,
+    renderWidthFor,
+    doc,
     strings.editTextModeSwitch,
     strings.editTextNoRange,
   ]);

@@ -5188,6 +5188,48 @@ pub struct DeleteReport {
 /// # Errors
 ///
 /// Same as [`delete_ranges_mode`].
+/// The page as it looks with one range of text removed, cropped to `tile`.
+///
+/// The editor has to show the page behind the line it is editing without that line's
+/// own glyphs. A patch of sampled colour cannot do that on paper that is not one flat
+/// colour, so the page itself is drawn again from a scratch copy that has the range
+/// deleted, and only the strip the editor needs comes back.
+pub fn render_without_range(
+    pdf: &Path,
+    page_index: usize,
+    start: usize,
+    end: usize,
+    target_width_px: u32,
+    tile: crate::pdf::TileRect,
+) -> Result<crate::pdf::RenderedPage, EditError> {
+    let document = crate::pdf::Document::open(pdf).map_err(|e| EditError::Pdf(e.to_string()))?;
+    let (bytes, _) = delete_ranges(
+        document.pdfium_document(),
+        pdf,
+        page_index,
+        &[RunTarget { page_index, start, end }],
+    )?;
+    drop(document);
+
+    let scratch = std::env::temp_dir().join(format!(
+        "rn-suppressed-{}-{start}-{end}.pdf",
+        std::process::id()
+    ));
+    if let Err(e) = std::fs::write(&scratch, &bytes) {
+        return Err(EditError::Pdf(e.to_string()));
+    }
+    let rendered = crate::pdf::Document::open(&scratch)
+        .map_err(|e| EditError::Pdf(e.to_string()))
+        .and_then(|copy| {
+            copy.render_page(page_index, target_width_px)
+                .map_err(|e| EditError::Pdf(e.to_string()))
+        });
+    let _ = std::fs::remove_file(&scratch);
+    rendered?
+        .tile(tile)
+        .ok_or(EditError::PageOutOfRange(page_index))
+}
+
 pub fn delete_ranges(
     document: &PdfDocument<'_>,
     pdf_path: &Path,

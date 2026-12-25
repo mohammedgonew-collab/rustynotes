@@ -76,6 +76,10 @@ export interface PageStageProps {
     busy: boolean;
     clearing?: boolean;
     multiline?: boolean;
+    /** The page behind the box with the line's own characters removed, and where it
+        sits as percentages of the page box. */
+    patchUrl?: string;
+    patchBox?: { left: number; top: number; width: number; height: number };
   } | null;
   onEditChange: (value: string, deleting: boolean) => void;
   onEditCommit: () => void;
