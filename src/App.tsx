@@ -87,7 +87,7 @@ import { cssFont, lineModel, pageColours, runSummary, sanitizeChars, splitLineEd
 import type { TextRun } from './textstyle';
 import { TextStyleBar } from './components/TextStyleBar';
 import type { TextSelection } from './selection';
-import { caretSpot, charAtX, neighbourWord } from './textnav';
+import { caretSpot, charAtX, neighbourWord, textBoxInRange } from './textnav';
 import { FavouritesBar } from './components/FavouritesBar';
 import { Sidebar } from './components/Sidebar';
 import { Tabs } from './components/Tabs';
@@ -615,6 +615,17 @@ export default function App() {
 
   /* One page's whole state in one round trip: its rendered image, its words,
      and the marks anchored to it. Called for the pages around the viewport. */
+  /* The width a page is rendered at, in its own pixels. The tile is cut on that grid,
+     so both sides of the write have to agree on it to the pixel. */
+  const renderWidthFor = useCallback(
+    () =>
+      Math.min(
+        4000,
+        Math.max(320, Math.round((pagePixelWidth || 800) * Math.min(2, window.devicePixelRatio || 1))),
+      ),
+    [pagePixelWidth],
+  );
+
   const loadPage = useCallback(
     async (index: number, force = false) => {
       if (!doc) return;
@@ -628,12 +639,7 @@ export default function App() {
         );
       }
       try {
-        const renderWidth = Math.max(
-          320,
-          Math.round(
-            (pagePixelWidth || 800) * Math.min(2, window.devicePixelRatio || 1),
-          ),
-        );
+        const renderWidth = renderWidthFor();
         const [url, words, pageNotes, pageStrokes, pageBoxes, pageRects, pageImages] =
           await Promise.all([
             api.pageUrl(index, renderWidth),
@@ -678,6 +684,8 @@ export default function App() {
             rects: pageRects,
             images: pageImages,
             imageUrls: urls,
+            /* A fresh page carries no tile: it is the page as it is now. */
+            tile: null,
           },
         }));
       } catch (reason) {
@@ -686,7 +694,65 @@ export default function App() {
         loadingPages.current.delete(index);
       }
     },
-    [doc, pagePixelWidth],
+    [doc, renderWidthFor],
+  );
+
+  /* The page's own pixels, redrawn only where the write landed.
+     The page is still rendered whole behind it; only the box that changed is encoded
+     and sent back, and it is painted over the page it came from, so everything outside
+     the box is the picture that was already there. When the tile cannot be trusted - no
+     box, no page, a refused request - the page is loaded again in full, which is what
+     every edit did before this. */
+  const refreshPageTile = useCallback(
+    async (page: number, box: BBox | null) => {
+      const size = doc?.pages?.[page];
+      const entry = pageCacheRef.current[page];
+      if (!box || !size || !entry || entry.status !== 'ready') {
+        await loadPage(page, true);
+        return;
+      }
+      const width = renderWidthFor();
+      const heightPx = Math.max(1, Math.round((width * size.height) / size.width));
+      const scale = width / size.width;
+      /* Page points are y up and the bitmap is y down, so the top edge is the box's
+         y1. Two points of margin take in the kerning the engine may shift beside the
+         run, which is not part of the box but is part of the change. */
+      const pad = 2;
+      const x = Math.max(0, Math.floor((box.x0 - pad) * scale));
+      const y = Math.max(0, Math.floor((size.height - box.y1 - pad) * scale));
+      const right = Math.min(width, Math.ceil((box.x1 + pad) * scale));
+      const bottom = Math.min(heightPx, Math.ceil((size.height - box.y0 + pad) * scale));
+      const tileWidth = right - x;
+      const tileHeight = bottom - y;
+      if (tileWidth <= 0 || tileHeight <= 0) {
+        await loadPage(page, true);
+        return;
+      }
+      try {
+        const url = await api.pageTileUrl(page, width, x, y, tileWidth, tileHeight);
+        if (!url) throw new Error('no tile');
+        setPageCache((cache) => {
+          const current = cache[page];
+          if (!current) return cache;
+          return {
+            ...cache,
+            [page]: {
+              ...current,
+              tile: {
+                url,
+                left: (x / width) * 100,
+                top: (y / heightPx) * 100,
+                width: (tileWidth / width) * 100,
+                height: (tileHeight / heightPx) * 100,
+              },
+            },
+          };
+        });
+      } catch {
+        await loadPage(page, true);
+      }
+    },
+    [doc, loadPage, renderWidthFor],
   );
 
   const [pageRange, setPageRange] = useState({ from: 0, to: 1 });
@@ -3861,7 +3927,12 @@ const friendlyFontName = (base: string): string => {
               }
             : current,
         );
-        await loadPage(textEdit.page, true);
+        /* The erase is on the page now; the tile carries it, and the page keeps every
+           other pixel it had. */
+        await refreshPageTile(
+          textEdit.page,
+          box ? { x0: box[0], y0: box[1], x1: box[2], y1: box[3] } : textEdit.rect,
+        );
         return;
       }
       setTextEdit(null);
@@ -3902,14 +3973,37 @@ const friendlyFontName = (base: string): string => {
       } else {
         setFlash({ text: strings.editTextDone, tone: 'ok' });
       }
-      await loadPage(textEdit.page, true);
+      /* What changed is the run that was rewritten: the box it used to fill, and the
+         box its new words fill now. Everything else on the page is untouched, so only
+         that strip is encoded and painted back. */
+      const written = plan.calls.reduce<{ start: number; end: number }>(
+        (span, call) => ({
+          start: Math.min(span.start, call.start),
+          end: Math.max(span.end, call.start + call.text.length),
+        }),
+        { start: Number.POSITIVE_INFINITY, end: 0 },
+      );
+      const fresh = await api.pageChars(textEdit.page).catch(() => null);
+      const after = fresh ? textBoxInRange(fresh, written.start, written.end) : null;
+      const before = textEdit.rect;
+      await refreshPageTile(
+        textEdit.page,
+        after
+          ? {
+              x0: Math.min(before.x0, after.x0),
+              y0: Math.min(before.y0, after.y0),
+              x1: Math.max(before.x1, after.x1),
+              y1: Math.max(before.y1, after.y1),
+            }
+          : before,
+      );
     } catch (reason) {
       setTextEdit((current) =>
         current ? { ...current, busy: false, error: String(reason) } : current,
       );
     }
   }, [
-    loadPage,
+    refreshPageTile,
     strings.editAcrossRuns,
     strings.editCovered,
     strings.editCoveredArabic,

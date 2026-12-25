@@ -819,6 +819,18 @@ const realApi = {
   /* Let go of the kept sessions: one of them, or all of them. */
   dropParked: (path: string | null) => invoke<ParkedReport>('drop_parked', { path }),
   pageUrl: (page: number, width: number) => invoke<string>('page_url', { page, width }),
+  /* One box of the page, rendered and encoded on its own: the same pixels the page
+     image carries at that place, so it can be painted over the page. The box is in the
+     page render's own pixels, because that is the grid the page image is drawn on. */
+  pageTileUrl: (
+    page: number,
+    width: number,
+    x: number,
+    y: number,
+    tileWidth: number,
+    tileHeight: number,
+  ) =>
+    invoke<string>('page_tile_url', { page, width, x, y, tileWidth, tileHeight }),
   pageWords: (page: number) => invoke<PageWords>('page_words', { page }),
   pageChars: (page: number) => invoke<PageChar[]>('page_chars', { page }),
   /* The handouts folder changed under us. Rust watches it and sends the files that

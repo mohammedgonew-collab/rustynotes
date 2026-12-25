@@ -19,7 +19,7 @@ use crate::model::{normalize_tag, Anchor, BBox, FileHash, Note, NoteId, NoteKind
 use crate::pdf::edit::{self, DeleteMode, DeleteReport, EditReport, EditStyle, PageChar, RunTarget};
 use crate::pdf::object_edit::{self, PageObject};
 use crate::pdf::text::{extract_page_text, TextError};
-use crate::pdf::{Document, PdfError};
+use crate::pdf::{Document, PdfError, TileRect};
 use crate::search::{self, Hit, SearchError, SearchIndex, SearchReport};
 use crate::safety::{self, BackupError};
 use crate::store::{HashWarning, Store, StoreError};
@@ -70,6 +70,25 @@ pub struct NoteDraft {
 }
 
 /// Errors produced by [`Session`].
+/// One region of a page, rendered and encoded on its own.
+///
+/// `x`, `y`, `width` and `height` are the place the tile was actually cut from, in
+/// pixels of the page render, so the frontend can put it back exactly where it came
+/// from even when the page edge clamped the request.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PageTile {
+    /// Left edge of the tile, in pixels of the page render.
+    pub x: u32,
+    /// Top edge of the tile, in pixels of the page render.
+    pub y: u32,
+    /// Width of the tile in pixels, after clamping to the page.
+    pub width: u32,
+    /// Height of the tile in pixels, after clamping to the page.
+    pub height: u32,
+    /// The tile's own pixels, PNG-encoded.
+    pub png: Vec<u8>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("pdf error: {0}")]
@@ -982,6 +1001,48 @@ impl Session {
         let clamped_width = width_px.clamp(MIN_RENDER_WIDTH_PX, MAX_RENDER_WIDTH_PX);
         let rendered = self.doc.render_page(page, clamped_width)?;
         encode_rgba_png(rendered.width_px, rendered.height_px, &rendered.rgba)
+    }
+
+    /// Renders `page` and encodes only `tile` of it as PNG bytes.
+    ///
+    /// The page is rendered exactly as [`Session::page_png`] renders it, at the same
+    /// width, and the tile is cut out of that render rather than drawn on its own. So
+    /// the tile is the same pixels the full-page image carries at that place, and
+    /// everything the frontend paints around it stays as it was. Only the encoding is
+    /// cut down to the tile, which is the part that made typing slow.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the page is out of range, when `width_px` is `0`, when the
+    /// tile has no area, or when the tile falls entirely outside the page.
+    pub fn page_tile_png(
+        &self,
+        page: usize,
+        width_px: u32,
+        tile: TileRect,
+    ) -> Result<PageTile, AppError> {
+        self.check_page(page)?;
+        if width_px == 0 {
+            return Err(AppError::Pdf(PdfError::RenderFailed(page)));
+        }
+        if tile.width == 0 || tile.height == 0 {
+            return Err(AppError::Png("a tile needs a width and a height".to_owned()));
+        }
+        let clamped_width = width_px.clamp(MIN_RENDER_WIDTH_PX, MAX_RENDER_WIDTH_PX);
+        let rendered = self.doc.render_page(page, clamped_width)?;
+        let x = tile.x.min(rendered.width_px);
+        let y = tile.y.min(rendered.height_px);
+        let cut = rendered.tile(tile).ok_or_else(|| {
+            AppError::Png(format!("tile {tile:?} falls outside page {page}"))
+        })?;
+        let png = encode_rgba_png(cut.width_px, cut.height_px, &cut.rgba)?;
+        Ok(PageTile {
+            x,
+            y,
+            width: cut.width_px,
+            height: cut.height_px,
+            png,
+        })
     }
 
     /// Returns all notes attached to `page` for this session's file hash.
@@ -2479,6 +2540,122 @@ mod tests {
 
         let oob = session.page_png(session.page_count(), 400);
         assert!(matches!(oob, Err(AppError::PageOutOfRange(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn page_tile_png_encodes_only_the_tile() -> TestResult {
+        let Some((_dir, _copied, session)) = open_handout_copy(
+            "tile",
+            "page_tile_png_encodes_only_the_tile",
+        )?
+        else {
+            return Ok(());
+        };
+
+        let full = session.page_png(0, 400)?;
+        let tile = session.page_tile_png(
+            0,
+            400,
+            TileRect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 80,
+            },
+        )?;
+        assert!(
+            tile.png.starts_with(&PNG_SIGNATURE),
+            "expected PNG signature for the tile"
+        );
+        assert_eq!((tile.x, tile.y, tile.width, tile.height), (0, 0, 100, 80));
+        assert!(
+            tile.png.len() < full.len(),
+            "a tile should encode to fewer bytes than the whole page ({} vs {})",
+            tile.png.len(),
+            full.len()
+        );
+
+        /* A tile with no area, and one that starts past the page, are both refused
+           rather than answered with a picture of nothing. */
+        let empty = session.page_tile_png(
+            0,
+            400,
+            TileRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 10,
+            },
+        );
+        assert!(matches!(empty, Err(AppError::Png(_))));
+        let outside = session.page_tile_png(
+            0,
+            400,
+            TileRect {
+                x: 100_000,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+        );
+        assert!(matches!(outside, Err(AppError::Png(_))));
+        let oob = session.page_tile_png(
+            session.page_count(),
+            400,
+            TileRect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+        );
+        assert!(matches!(oob, Err(AppError::PageOutOfRange(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn encoding_a_tile_costs_a_fraction_of_encoding_the_page() -> TestResult {
+        /* The page's own encode is what made typing slow, so the number that matters is
+           how much of it a tile costs. The buffers are made here rather than read from a
+           file: this is about the encoder, not about PDFium. */
+        let width: u32 = 1600;
+        let height: u32 = 2200;
+        let len = usize::try_from(width)? * usize::try_from(height)? * 4;
+        let rgba: Vec<u8> = (0..len).map(|at| u8::try_from(at % 251).unwrap_or(0)).collect();
+        let page = crate::pdf::RenderedPage {
+            width_px: width,
+            height_px: height,
+            rgba,
+        };
+
+        let started = std::time::Instant::now();
+        let full = encode_rgba_png(width, height, &page.rgba)?;
+        let full_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+        let cut = page
+            .tile(TileRect {
+                x: 200,
+                y: 300,
+                width: 1200,
+                height: 260,
+            })
+            .ok_or("a tile inside the page is always cut")?;
+        let started = std::time::Instant::now();
+        let tile = encode_rgba_png(cut.width_px, cut.height_px, &cut.rgba)?;
+        let tile_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "page {width}x{height}: {full_ms:.1} ms, {} bytes; tile {}x{}: {tile_ms:.1} ms, {} bytes",
+            full.len(),
+            cut.width_px,
+            cut.height_px,
+            tile.len()
+        );
+        assert!(
+            tile_ms * 3.0 < full_ms,
+            "a tile of one tenth the pixels should encode far faster: page {full_ms:.1} ms, tile {tile_ms:.1} ms"
+        );
         Ok(())
     }
 

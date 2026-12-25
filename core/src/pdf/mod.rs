@@ -43,6 +43,62 @@ pub struct RenderedPage {
     pub rgba: Vec<u8>,
 }
 
+/// One region of a rendered page, in pixels of that render.
+///
+/// The frontend asks for a tile in the page's own pixels, because that is the grid the
+/// page image it already shows is drawn on: a tile cut on those boundaries sits over
+/// the page without a seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileRect {
+    /// Left edge of the tile, in pixels from the page's left edge.
+    pub x: u32,
+    /// Top edge of the tile, in pixels from the page's top edge.
+    pub y: u32,
+    /// How wide the tile is, in pixels.
+    pub width: u32,
+    /// How tall the tile is, in pixels.
+    pub height: u32,
+}
+
+impl RenderedPage {
+    /// The part of this render inside `tile`, clamped to the bitmap.
+    ///
+    /// The pixels are copied, never recomputed: a tile taken from a page render is the
+    /// same bytes the full-page image carries at that place, which is what lets the
+    /// frontend paint it over the page and leave everything around it untouched.
+    /// Returns `None` when nothing of the tile falls inside the page.
+    #[must_use]
+    pub fn tile(&self, tile: TileRect) -> Option<Self> {
+        let x0 = tile.x.min(self.width_px);
+        let y0 = tile.y.min(self.height_px);
+        let x1 = tile.x.saturating_add(tile.width).min(self.width_px);
+        let y1 = tile.y.saturating_add(tile.height).min(self.height_px);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let width_px = x1 - x0;
+        let height_px = y1 - y0;
+        let stride = usize::try_from(self.width_px).ok()?.checked_mul(4)?;
+        let row = usize::try_from(width_px).ok()?.checked_mul(4)?;
+        let rows = usize::try_from(height_px).ok()?;
+        let mut rgba = Vec::with_capacity(row.checked_mul(rows)?);
+        for y in y0..y1 {
+            let start = usize::try_from(y).ok()?.checked_mul(stride)?
+                + usize::try_from(x0).ok()?.checked_mul(4)?;
+            let end = start.checked_add(row)?;
+            if end > self.rgba.len() {
+                return None;
+            }
+            rgba.extend_from_slice(&self.rgba[start..end]);
+        }
+        Some(Self {
+            width_px,
+            height_px,
+            rgba,
+        })
+    }
+}
+
 /// Errors produced when binding `PDFium`, opening a PDF, or rendering a page.
 #[derive(Debug, thiserror::Error)]
 pub enum PdfError {
@@ -582,5 +638,85 @@ mod tests {
         );
         Ok(())
     }
-}
 
+    #[test]
+    fn a_tile_is_the_same_pixels_the_full_page_has_there() -> TestResult {
+        /* Four rows of four pixels, each pixel marked by its own bytes, so a tile that
+           reads the wrong row or the wrong column is caught by its contents. */
+        let mut rgba = Vec::new();
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                rgba.extend_from_slice(&[
+                    u8::try_from(y)?,
+                    u8::try_from(x)?,
+                    u8::try_from(y * 4 + x)?,
+                    255,
+                ]);
+            }
+        }
+        let page = RenderedPage {
+            width_px: 4,
+            height_px: 4,
+            rgba: rgba.clone(),
+        };
+        let cut = page.tile(TileRect {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        });
+        let cut = cut.ok_or("a tile inside the page is always cut")?;
+        assert_eq!((cut.width_px, cut.height_px), (2, 2));
+        let expected: Vec<u8> = (1..3u32)
+            .flat_map(|y| {
+                (1..3u32).flat_map(move |x| {
+                    [
+                        u8::try_from(y).unwrap_or(0),
+                        u8::try_from(x).unwrap_or(0),
+                        u8::try_from(y * 4 + x).unwrap_or(0),
+                        255,
+                    ]
+                })
+            })
+            .collect();
+        assert_eq!(cut.rgba, expected);
+        assert_eq!(cut.rgba.len(), usize::try_from(cut.width_px)? * usize::try_from(cut.height_px)? * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_tile_past_the_edge_is_clamped_and_an_empty_one_is_refused() {
+        let page = RenderedPage {
+            width_px: 4,
+            height_px: 4,
+            rgba: vec![7; 4 * 4 * 4],
+        };
+        let cut = page
+            .tile(TileRect {
+                x: 2,
+                y: 2,
+                width: 9,
+                height: 9,
+            })
+            .expect("a tile that starts inside the page is cut");
+        assert_eq!((cut.width_px, cut.height_px), (2, 2));
+        assert_eq!(cut.rgba.len(), 2 * 2 * 4);
+        assert!(cut.rgba.iter().all(|byte| *byte == 7));
+        assert!(page
+            .tile(TileRect {
+                x: 4,
+                y: 0,
+                width: 2,
+                height: 2
+            })
+            .is_none());
+        assert!(page
+            .tile(TileRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 2
+            })
+            .is_none());
+    }
+}

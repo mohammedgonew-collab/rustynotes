@@ -302,6 +302,24 @@ export function PageView({
         />
       ) : null}
 
+      {/* The strip of page redrawn after an edit, painted over the page it came from.
+          It is placed in percentages of the page's own box, so the page and the tile
+          scale together: a zoom or a scroll cannot move one without the other. */}
+      {data?.tile ? (
+        <img
+          className="page__tile"
+          src={data.tile.url}
+          alt=""
+          draggable={false}
+          style={{
+            left: `${data.tile.left}%`,
+            top: `${data.tile.top}%`,
+            width: `${data.tile.width}%`,
+            height: `${data.tile.height}%`,
+          }}
+        />
+      ) : null}
+
       {loading && (
         <div className="page__pending">
           <Icon name="spinner" className="spin" />

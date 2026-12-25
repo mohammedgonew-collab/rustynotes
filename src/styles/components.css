@@ -303,6 +303,17 @@ button.cluster__value:hover:not(:disabled) {
   opacity: 0.55;
 }
 
+/* The strip of page redrawn after an edit, laid over the page it came from. It is
+   placed in percentages of the page's own box, so it moves and scales with the page
+   instead of with the viewport. */
+.page__tile {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
 /* The anchored word the editor is attached to: a soft amber wash with a glow
    that reads on a white page without obscuring the text. */
 .word-select {

@@ -11,6 +11,7 @@ use rustynotes_core::facts::{FileFacts, PageFacts};
 use rustynotes_core::pdf::compress::{self, CompressOptions, CompressOutcome, CompressReport};
 use rustynotes_core::pdf::edit::{DeleteReport, EditReport, EditStyle};
 use rustynotes_core::pdf::pages::{self, PageOpReport, SplitReport};
+use rustynotes_core::pdf::TileRect;
 use rustynotes_core::pdf::pictures::{self, MoveTarget, PictureRef, PictureReport, RemovalMethod};
 use rustynotes_core::pdf::object_edit::PageObject;
 use rustynotes_core::assemble::{Assembly, PagePlan};
@@ -550,6 +551,36 @@ pub fn page_url(state: State<'_, AppState>, page: usize, width: u32) -> String {
         format!("http://rnpage.localhost/page/{page}?w={width}&v={version}")
     } else {
         format!("rnpage://localhost/page/{page}?w={width}&v={version}")
+    }
+}
+
+/// The URL for one box of a rendered page.
+///
+/// The box is in the pixels of the page render at `width`, the grid the page image the
+/// webview already holds is drawn on, so the answer can be laid over that image. It
+/// carries the same write number as the page itself: a tile is only ever the picture of
+/// the page as it is at that write, never of an older one.
+#[tauri::command]
+pub fn page_tile_url(
+    state: State<'_, AppState>,
+    page: usize,
+    width: u32,
+    x: u32,
+    y: u32,
+    tile_width: u32,
+    tile_height: u32,
+) -> String {
+    let version = state
+        .session
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|session| session.render_generation()))
+        .unwrap_or(0);
+    let query = format!("w={width}&x={x}&y={y}&tw={tile_width}&th={tile_height}&v={version}");
+    if cfg!(windows) {
+        format!("http://rnpage.localhost/tile/{page}?{query}")
+    } else {
+        format!("rnpage://localhost/tile/{page}?{query}")
     }
 }
 
@@ -2077,6 +2108,25 @@ pub fn page_response(app: &AppHandle, uri: &Uri) -> Response<Vec<u8>> {
         None => return not_found(StatusCode::BAD_REQUEST, "bad page path"),
     };
     let width = parse_width(uri.query()).unwrap_or(1200);
+    let tile = if uri.path().starts_with("/tile/") {
+        let query = uri.query();
+        match (
+            parse_query_u32(query, "x"),
+            parse_query_u32(query, "y"),
+            parse_query_u32(query, "tw"),
+            parse_query_u32(query, "th"),
+        ) {
+            (Some(x), Some(y), Some(tile_width), Some(tile_height)) => Some(TileRect {
+                x,
+                y,
+                width: tile_width,
+                height: tile_height,
+            }),
+            _ => return not_found(StatusCode::BAD_REQUEST, "bad tile box"),
+        }
+    } else {
+        None
+    };
 
     let state = app.state::<AppState>();
     let guard = match state.session.lock() {
@@ -2088,7 +2138,13 @@ pub fn page_response(app: &AppHandle, uri: &Uri) -> Response<Vec<u8>> {
         None => return not_found(StatusCode::SERVICE_UNAVAILABLE, NO_DOCUMENT),
     };
 
-    match session.page_png(page, width) {
+    let answer = match tile {
+        Some(tile) => session
+            .page_tile_png(page, width, tile)
+            .map(|tile| tile.png),
+        None => session.page_png(page, width),
+    };
+    match answer {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", "image/png")
@@ -2107,6 +2163,18 @@ pub fn page_response(app: &AppHandle, uri: &Uri) -> Response<Vec<u8>> {
 fn parse_page_index(path: &str) -> Option<usize> {
     let tail = path.rsplit('/').next()?;
     tail.parse::<usize>().ok()
+}
+
+/// One number out of a query string, by its key.
+fn parse_query_u32(query: Option<&str>, key: &str) -> Option<u32> {
+    let query = query?;
+    let prefix = format!("{key}=");
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix(&prefix) {
+            return value.parse::<u32>().ok();
+        }
+    }
+    None
 }
 
 fn parse_width(query: Option<&str>) -> Option<u32> {

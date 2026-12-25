@@ -234,3 +234,33 @@ export function charAtX(
   }
   return best ? { index: best.index, after: best.after } : null;
 }
+
+/**
+ * The box the page's own characters cover between two character indices.
+ *
+ * After a write the page carries different glyphs in the same place, and the box they
+ * now fill is what the tile has to cover: the old box covers what was erased, this one
+ * covers what was written, and a tile over both is the whole of the change.
+ */
+export function textBoxInRange(
+  chars: CharBox[],
+  start: number,
+  end: number,
+): { x0: number; y0: number; x1: number; y1: number } | null {
+  let box: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  for (const char of chars) {
+    if (char.text === '\r\n') continue;
+    if (char.index < start || char.index >= end) continue;
+    const [x0, y0, x1, y1] = char.bbox;
+    if (x1 - x0 <= 0.001 && y1 - y0 <= 0.001) continue;
+    box = box
+      ? {
+          x0: Math.min(box.x0, x0),
+          y0: Math.min(box.y0, y0),
+          x1: Math.max(box.x1, x1),
+          y1: Math.max(box.y1, y1),
+        }
+      : { x0, y0, x1, y1 };
+  }
+  return box;
+}

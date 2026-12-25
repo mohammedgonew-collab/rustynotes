@@ -204,13 +204,32 @@ function build(page: number): Built {
     return y + lineHeight;
   };
 
+  /** Lay one line out as words, the way a page's text layer reports it.
+   *
+   * A real page hands the reader one word per token, with the space between two
+   * words implied by where they sit and not by a character. A heading pushed as
+   * one string is the one shape no real page produces, and the editor reads a line
+   * back from its words: it drops any whitespace character and puts one space back
+   * between two words, so a heading held as a single word lost every space in it
+   * ("Emergencysurgery · clinicalhandout") and saving wrote it back that way. */
+  const lay = (text: string, x: number, style: Style): Placed[] => {
+    const space = measure(' ', style);
+    const placed: Placed[] = [];
+    let cursor = x;
+    for (const token of text.split(/\s+/).filter(Boolean)) {
+      const width = measure(token, style);
+      placed.push({ text: token, x: cursor, width });
+      cursor += width + space;
+    }
+    return placed;
+  };
+
   const heading = (text: string, y: number): number => {
     shapes.push(
       `<rect x="${MARGIN}" y="${y - 9.5}" width="3.6" height="12" rx="1.2" fill="${ACCENT}" />`,
     );
     const style: Style = { size: 10.6, family: 'sans', weight: 700, color: ACCENT };
-    const width = measure(text, style);
-    push([{ text, x: MARGIN + 12, width }], y, style);
+    push(lay(text, MARGIN + 12, style), y, style);
     return y + 20;
   };
 
@@ -229,9 +248,9 @@ function build(page: number): Built {
   /* Page one names the file that is open, so two tabs never look alike. */
   const stem = openTitle.replace(/\.pdf$/i, '');
   const pageTitle = page === 0 ? stem : TITLES[page % TITLES.length];
-  push([{ text: pageTitle, x: MARGIN, width: 0 }], 102, titleStyle);
+  push(lay(pageTitle, MARGIN, titleStyle), 102, titleStyle);
   push(
-    [{ text: 'Emergency surgery · clinical handout', x: MARGIN, width: 0 }],
+    lay('Emergency surgery · clinical handout', MARGIN, small),
     120,
     small,
   );
@@ -1068,6 +1087,32 @@ export function createMockApi() {
     async pageUrl(page: number, _width: number) {
       return build(page).svg;
     },
+    /* A tile of the page, the way the engine answers one: the same drawing, cut to the
+       region asked for. The mock draws one pixel per point, so a tile asked for in the
+       render's pixels is turned back into points and cut with a viewBox. */
+    async pageTileUrl(
+      page: number,
+      width: number,
+      x: number,
+      y: number,
+      tileWidth: number,
+      tileHeight: number,
+    ) {
+      const scale = width > 0 ? width / PAGE_W : 1;
+      const source = decodeURIComponent(build(page).svg.slice(build(page).svg.indexOf(',') + 1));
+      const cut = source.replace(/<svg([^>]*)>/, (tag) =>
+        tag
+          .replace(
+            /viewBox="[^"]*"/,
+            `viewBox="${x / scale} ${y / scale} ${tileWidth / scale} ${tileHeight / scale}"`,
+          )
+          .replace(
+            /width="[^"]*" height="[^"]*"/,
+            `width="${tileWidth / scale}" height="${tileHeight / scale}"`,
+          ),
+      );
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cut)}`;
+    },
     async pageWords(page: number): Promise<PageWords> {
       /* With a real engine payload loaded as a fixture, the words come from it
          too, so a selection in the UI lands on the same boxes. */
@@ -1159,8 +1204,17 @@ export function createMockApi() {
         throw `the new text needs ${newWidth.toFixed(1)}pt but only ${limit.toFixed(1)}pt is free before the next text`;
       }
       const built = build(page);
+      /* The word this run sits on, matched on both axes: x alone found a word on
+         another line that happened to share the column, so a write could land on
+         the subtitle above the line being edited and a harness could pass while
+         testing nothing. */
+      const charMiddleY = (run[0].bbox[1] + run[0].bbox[3]) / 2;
       const hit = built.words.find(
-        (word) => word.bbox.x0 <= run[0].bbox[0] + 1 && word.bbox.x1 >= run[0].bbox[0] - 1,
+        (word) =>
+          word.bbox.x0 <= run[0].bbox[0] + 1 &&
+          word.bbox.x1 >= run[0].bbox[0] - 1 &&
+          word.bbox.y0 - 1 <= charMiddleY &&
+          charMiddleY <= word.bbox.y1 + 1,
       );
       if (hit) {
         if (newText !== oldText) editedText.set(`${page}:${hit.word_index}`, newText);

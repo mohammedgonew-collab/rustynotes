@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { caretLines, caretSpot, charAtX, edgeArrow, neighbourWord, pageLines } from '../src/textnav.ts';
+import { caretLines, caretSpot, charAtX, edgeArrow, neighbourWord, pageLines, textBoxInRange } from '../src/textnav.ts';
 import type { CharBox } from '../src/textnav.ts';
 import type { Word } from '../src/bridge.ts';
 
@@ -150,4 +150,21 @@ test('the caret lands on the character nearest its old x', () => {
   assert.deepEqual(charAtX(chars, 10, 13, 999), { index: 12, after: true });
   /* A character outside the band is not a candidate. */
   assert.deepEqual(charAtX(chars, 10, 12, 999), { index: 11, after: true });
+});
+
+test('the box a written range now covers is the box the tile has to carry', () => {
+  const chars: CharBox[] = [
+    { index: 0, text: 'a', bbox: [10, 100, 16, 112] },
+    { index: 1, text: 'b', bbox: [16, 100, 22, 112] },
+    { index: 2, text: '\r\n', bbox: [0, 0, 0, 0] },
+    { index: 3, text: 'c', bbox: [10, 80, 16, 92] },
+    { index: 4, text: 'd', bbox: [16, 80, 22, 92] },
+  ];
+  /* A run on one line: its own box, and the line break is not part of it. */
+  assert.deepEqual(textBoxInRange(chars, 0, 2), { x0: 10, y0: 100, x1: 22, y1: 112 });
+  /* A range that carries a line break covers both lines, because both were rewritten. */
+  assert.deepEqual(textBoxInRange(chars, 1, 5), { x0: 10, y0: 80, x1: 22, y1: 112 });
+  /* Nothing there is nothing to carry. */
+  assert.equal(textBoxInRange(chars, 9, 12), null);
+  assert.equal(textBoxInRange(chars, 2, 3), null);
 });
