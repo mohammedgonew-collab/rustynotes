@@ -265,3 +265,69 @@ test('an arabic word and a removal move the calls after them by their own length
     ],
   );
 });
+
+/** A line whose words do not all share one style: one run per word. */
+function styled(words: Array<[string, Record<string, unknown>]>): TextRun[] {
+  let index = 0;
+  return words.map(([text, style], at) => {
+    const span = { start: index, end: index + text.length, text, spaceAfter: at < words.length - 1 };
+    index += text.length;
+    return {
+      start: span.start,
+      end: span.end,
+      text,
+      style,
+      spans: [span],
+    } as unknown as TextRun;
+  });
+}
+
+test('two words inserted at the front of a line keep the order they were typed in', () => {
+  const plan = splitLineEdit(line(['a', 'b']), 'cc dd a b', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  const written = plan.calls.map((call) => call.text).join(' ');
+  assert.equal(written, 'cc dd a', 'the two inserted words came out in the wrong order');
+});
+
+test('editing two adjacent words writes each into its own span', () => {
+  const bold = { bold: true };
+  const plain = {};
+  const plan = splitLineEdit(
+    styled([
+      ['Rejoin', bold],
+      ['the', plain],
+      ['rest', plain],
+    ]),
+    'Rejo an rest',
+    'cannot empty',
+  );
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text, call.remove ?? false]),
+    [
+      [0, 6, 'Rejo', false],
+      [6, 9, 'an', false],
+    ],
+    'the second word was merged into the first span and lost its own formatting',
+  );
+});
+
+test('a word drawn in two styles is left alone when another word is edited', () => {
+  const bold = { bold: true };
+  const plain = {};
+  /* "Re" is bold and "join" is plain, with no space between them: one word on the
+     page, two spans in the file. */
+  const runs = [
+    { start: 0, end: 2, text: 'Re', style: bold, spans: [{ start: 0, end: 2, text: 'Re', spaceAfter: false }] },
+    { start: 2, end: 6, text: 'join', style: plain, spans: [{ start: 2, end: 6, text: 'join', spaceAfter: true }] },
+    { start: 6, end: 9, text: 'the', style: plain, spans: [{ start: 6, end: 9, text: 'the', spaceAfter: true }] },
+    { start: 9, end: 13, text: 'rest', style: plain, spans: [{ start: 9, end: 13, text: 'rest', spaceAfter: false }] },
+  ] as unknown as TextRun[];
+  const plan = splitLineEdit(runs, 'Rejoin the rast', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text]),
+    [[9, 13, 'rast']],
+    'the word drawn in two styles was rewritten instead of being left alone',
+  );
+});

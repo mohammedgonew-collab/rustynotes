@@ -414,6 +414,7 @@ export function splitLineEdit(
   cannotEmpty: string,
   cannotJoin = 'the page holds one space between two words, so two spaces in a row cannot be written',
   ambiguous = 'the line repeats a word in more than one style, so this edit could fall on either one',
+  cannotRestyle = 'this word is drawn in two styles, and a write covers one of them, so it cannot be rewritten as one word',
 ): EditPlan {
   const oldText = runs.map((run) => run.text).join('');
   if (newText === oldText) return { calls: [], refusal: null };
@@ -460,27 +461,40 @@ export function splitLineEdit(
      word's formatting: the page has one style per span and the insertion has no
      style of its own. At the front of the line there is no word in front, so it is
      written into the first word and takes the first word's formatting. */
+  /* Where each inserted word is written.
+   *
+   * A stretch of removed words that the user replaced with the same number of words
+   * is a replacement, and each new word goes into the range of the word it replaces.
+   * Writing them all into the first one merges two spans into one: the second word
+   * loses its own formatting, and the space between them is written as a literal
+   * character into a span that may have no glyph for one. When the counts differ -
+   * a backspace that joins two words into one, say - there is no such pairing, and
+   * the new words go into the word in front of the stretch, in the order typed.
+   */
+  const byPlace = new Map<number, number[]>();
   for (const insertion of aligned.added) {
-    /* The word the insertion is written into: the first word of the stretch that
-       was removed in front of it when there is one, so a join keeps the leading
-       word's formatting and the words after it are the ones removed. Otherwise the
-       word before the insertion, or the first word when the insertion is at the
-       front of the line. */
-    let host: number;
-    if (insertion.before < oldWords.length && aligned.removed.includes(insertion.before)) {
-      /* The word at this place is going anyway, so the new word takes its range and
-         its formatting instead of rewriting a word that stayed. */
-      host = insertion.before;
-    } else if (insertion.before > 0 && aligned.removed.includes(insertion.before - 1)) {
-      host = insertion.before - 1;
-      while (host > 0 && aligned.removed.includes(host - 1)) host -= 1;
-    } else {
-      host = insertion.before > 0 ? insertion.before - 1 : 0;
+    const list = byPlace.get(insertion.before) ?? [];
+    list.push(insertion.word);
+    byPlace.set(insertion.before, list);
+  }
+  for (const [before, inserted] of byPlace) {
+    const run: number[] = [];
+    let at = before - 1;
+    while (at >= 0 && aligned.removed.includes(at)) {
+      run.unshift(at);
+      at -= 1;
     }
+    if (aligned.removed.includes(before)) run.push(before);
+    if (run.length === inserted.length) {
+      inserted.forEach((word, k) => writes.set(run[k], newWords[word]));
+      continue;
+    }
+    let host = before > 0 ? before - 1 : 0;
+    while (host > 0 && aligned.removed.includes(host - 1)) host -= 1;
     const base = writes.get(host) ?? oldWords[host].word;
-    const added = newWords[insertion.word];
-    if (base.length === 0) writes.set(host, added);
-    else writes.set(host, insertion.before > host ? `${base} ${added}` : `${added} ${base}`);
+    const added = inserted.map((word) => newWords[word]);
+    const parts = before > host ? [base, ...added] : [...added, base];
+    writes.set(host, parts.filter((part) => part.length > 0).join(' '));
   }
 
   const calls: EditCall[] = [];
@@ -488,6 +502,10 @@ export function splitLineEdit(
     const word = oldWords[at];
     const next = writes.get(at) ?? word.word;
     if (next === word.word) continue;
+    /* A word the file draws in two styles is one word on the page and two spans in
+       the stream, and a write covers one span. Rewriting it would have to move the
+       other span's characters, so it is refused rather than written as one style. */
+    if (word.endSpan !== word.span) return { calls: [], refusal: cannotRestyle };
     const span = spans[word.span];
     calls.push({
       start: span.start + word.from,
@@ -503,11 +521,17 @@ export function splitLineEdit(
 /** One word of the page's own text, and where it sits inside its span. */
 type PageWord = {
   word: string;
-  /** Index of the span this word is drawn from. */
+  /** Index of the span this word starts in. */
   span: number;
-  /** Code points from the start of the span to the start of the word. */
+  /**
+   * Index of the span this word ends in. A word drawn in two styles - a bold "Re"
+   * followed by a plain "join" with no space between them - is one word on the page
+   * and two spans in the file, and the page's line shows it as one word.
+   */
+  endSpan: number;
+  /** Code points from the start of the first span to the start of the word. */
   from: number;
-  /** Code points from the start of the span to the end of the word. */
+  /** Code points from the start of the last span to the end of the word. */
   to: number;
 };
 
@@ -520,8 +544,8 @@ type PageWord = {
  * whole span around it.
  */
 function pageWords(spans: TextSpan[]): PageWord[] {
-  const out: PageWord[] = [];
-  spans.forEach((span, at) => {
+  const perSpan: PageWord[][] = spans.map((span, at) => {
+    const words: PageWord[] = [];
     const chars = Array.from(span.text);
     let from = -1;
     for (let i = 0; i <= chars.length; i += 1) {
@@ -530,13 +554,31 @@ function pageWords(spans: TextSpan[]): PageWord[] {
       const separator = i === chars.length || chars[i] === ' ' || chars[i] === '\t';
       if (separator) {
         if (from >= 0) {
-          out.push({ word: chars.slice(from, i).join(''), span: at, from, to: i });
+          words.push({ word: chars.slice(from, i).join(''), span: at, endSpan: at, from, to: i });
           from = -1;
         }
       } else if (from < 0) {
         from = i;
       }
     }
+    return words;
+  });
+  /* A span with no space after it runs straight into the next one, so the word it
+     ends with is the word the next span starts with. Left apart, a word drawn in two
+     styles looks like two words, and an edit of another word rewrites it: a "Rejoin"
+     with a bold "Re" is written all bold and the "join" is removed. */
+  const out: PageWord[] = [];
+  perSpan.forEach((words, at) => {
+    const runsOn = spans[at].spaceAfter === false && words.length > 0 && (perSpan[at + 1]?.length ?? 0) > 0;
+    if (!runsOn) {
+      out.push(...words);
+      return;
+    }
+    const tail = words[words.length - 1];
+    const next = perSpan[at + 1][0];
+    out.push(...words.slice(0, -1));
+    out.push({ word: tail.word + next.word, span: tail.span, endSpan: next.endSpan, from: tail.from, to: next.to });
+    perSpan[at + 1] = perSpan[at + 1].slice(1);
   });
   return out;
 }
