@@ -3698,9 +3698,9 @@ const friendlyFontName = (base: string): string => {
 
   deleteTextRef.current = () => void deleteTextRun();
 
-  const commitTextEdit = useCallback(async () => {
+  const commitTextEdit = useCallback(async (keepOpen = false, typed?: string) => {
     if (!textEdit || textEdit.busy) return;
-    const next = textEdit.value;
+    const next = typed ?? textEdit.value;
     /* Emptying the run is a delete, not a no-op. It used to return here, so
        clearing a line and pressing Enter left the old words on the page. */
     if (next.trim().length === 0) {
@@ -3759,6 +3759,48 @@ const friendlyFontName = (base: string): string => {
         textEdit.page,
         plan.calls.map((call) => ({ start: call.start, end: call.end, new_text: call.text })),
       );
+      if (keepOpen && textEdit.bands.length === 1) {
+        /* A deletion is written the moment it is made, not at commit: the page's own
+           glyphs are what he is looking at, and until the write they stay drawn under
+           the editor. The editor stays open over the run that is there now, so his
+           cursor and his place in the line survive the write. */
+        const start = plan.calls[0]?.start ?? textEdit.start;
+        const end = start + next.length;
+        const fresh = await api.pageChars(textEdit.page).catch(() => null);
+        const box = fresh
+          ? fresh
+              .filter((char) => char.index >= start && char.index < end)
+              .reduce<[number, number, number, number] | null>(
+                (acc, char) =>
+                  acc === null
+                    ? [char.bbox[0], char.bbox[1], char.bbox[2], char.bbox[3]]
+                    : [
+                        Math.min(acc[0], char.bbox[0]),
+                        Math.min(acc[1], char.bbox[1]),
+                        Math.max(acc[2], char.bbox[2]),
+                        Math.max(acc[3], char.bbox[3]),
+                      ],
+                null,
+              )
+          : null;
+        setTextEdit((current) =>
+          current
+            ? {
+                ...current,
+                busy: false,
+                value: next,
+                start,
+                end,
+                caret: Math.min(current.caret, next.length),
+                rect: box
+                  ? { x0: box[0], y0: box[1], x1: box[2], y1: box[3] }
+                  : current.rect,
+              }
+            : current,
+        );
+        await loadPage(textEdit.page, true);
+        return;
+      }
       setTextEdit(null);
       setTextSel(null);
       setMode(textEdit.cameFrom);
@@ -4310,6 +4352,12 @@ const friendlyFontName = (base: string): string => {
         }
         return;
       }
+
+      /* A field owns its keys. While the inline editor is open the arrows move the
+         caret and the page keys belong to the field, not to the document: turning the
+         page out from under him on an arrow press is what made the editor unusable
+         for anything longer than one line. */
+      if (typing) return;
 
       const rtl = strings.dir === 'rtl';
 
@@ -5183,9 +5231,16 @@ const friendlyFontName = (base: string): string => {
                 }
               : null
           }
-          onEditChange={(value) =>
-            setTextEdit((current) => (current ? { ...current, value } : current))
-          }
+          onEditChange={(value) => {
+            const before = textEdit?.value.length ?? 0;
+            setTextEdit((current) => (current ? { ...current, value } : current));
+            /* Deleting has to remove the page's own glyphs at the moment he deletes.
+               Typing can wait for Enter; a deletion that waits leaves the words he
+               just removed drawn behind the editor until he commits. */
+            if (textEdit && !textEdit.busy && value.length < before) {
+              void commitTextEdit(true, value);
+            }
+          }}
           onEditCommit={() => void commitTextEdit()}
           onEditCancel={() => {
             /* Cancelling puts him back where he was, never in Edit mode. */
