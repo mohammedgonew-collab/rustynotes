@@ -485,8 +485,26 @@ export function splitLineEdit(
       at -= 1;
     }
     if (aligned.removed.includes(before)) run.push(before);
-    if (run.length === inserted.length) {
-      inserted.forEach((word, k) => writes.set(run[k], newWords[word]));
+    if (run.length > 0 && inserted.length > 0) {
+      /* As many words as there are ranges go into those ranges, one each: a two-word
+         stretch replaced by two words keeps both spans and both styles. Anything left
+         over is written into the last range it can reach, because the page has no
+         more spans to put it in. */
+      if (inserted.length <= run.length) {
+        /* The first new word takes the first range - it is the one a backspace grew
+           by swallowing its neighbour - and the words after it take the ranges at the
+           end, so an edited last word keeps the style of the last word. */
+        writes.set(run[0], newWords[inserted[0]]);
+        const tail = inserted.length - 1;
+        for (let k = 1; k <= tail; k += 1) {
+          writes.set(run[run.length - tail + k - 1], newWords[inserted[k]]);
+        }
+      } else {
+        for (let k = 0; k < run.length; k += 1) writes.set(run[k], newWords[inserted[k]]);
+        const rest = inserted.slice(run.length).map((word) => newWords[word]);
+        const last = run[run.length - 1];
+        writes.set(last, [writes.get(last) ?? '', ...rest].filter((part) => part.length > 0).join(' '));
+      }
       continue;
     }
     let host = before > 0 ? before - 1 : 0;
@@ -566,19 +584,35 @@ function pageWords(spans: TextSpan[]): PageWord[] {
   /* A span with no space after it runs straight into the next one, so the word it
      ends with is the word the next span starts with. Left apart, a word drawn in two
      styles looks like two words, and an edit of another word rewrites it: a "Rejoin"
-     with a bold "Re" is written all bold and the "join" is removed. */
+     with a bold "Re" is written all bold and the "join" is removed.
+
+     `spaceAfter` is only ever set to true, by `lineModel`, on the last span before a
+     space; every other span leaves it undefined. Testing for `false` therefore never
+     matched a line the product builds, and only a hand-written fixture could make it
+     work. The chain is followed with a loop, because a word can be drawn in three
+     styles or more. */
   const out: PageWord[] = [];
   perSpan.forEach((words, at) => {
-    const runsOn = spans[at].spaceAfter === false && words.length > 0 && (perSpan[at + 1]?.length ?? 0) > 0;
-    if (!runsOn) {
-      out.push(...words);
+    if (words.length === 0) return;
+    const before = spans[at - 1];
+    const previous = out[out.length - 1];
+    const runsOn =
+      at > 0 &&
+      previous !== undefined &&
+      before !== undefined &&
+      previous.endSpan === at - 1 &&
+      previous.to === Array.from(before.text).length &&
+      !before.spaceAfter &&
+      before.text.trim() !== '';
+    if (runsOn) {
+      const first = words[0];
+      previous.word += first.word;
+      previous.endSpan = first.endSpan;
+      previous.to = first.to;
+      out.push(...words.slice(1));
       return;
     }
-    const tail = words[words.length - 1];
-    const next = perSpan[at + 1][0];
-    out.push(...words.slice(0, -1));
-    out.push({ word: tail.word + next.word, span: tail.span, endSpan: next.endSpan, from: tail.from, to: next.to });
-    perSpan[at + 1] = perSpan[at + 1].slice(1);
+    out.push(...words);
   });
   return out;
 }

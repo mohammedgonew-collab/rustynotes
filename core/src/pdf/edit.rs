@@ -1320,7 +1320,7 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
                 for pair in tokens.chunks(2) {
                     if let [Token2::Hex(src), Token2::Hex(dst)] = pair {
                         let Some(code) = u32::from_str_radix(src, 16).ok() else { continue };
-                        if hex_utf16(dst).len() > 1 {
+                        if names_several_characters(dst) {
                             multi.insert(code as u16);
                         }
                         if let Some(ch) = first_char(dst) {
@@ -1348,7 +1348,7 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
                     match &tokens[i + 2] {
                         Token2::Hex(dst) => {
                             let start = hex_utf16(dst).first().copied().unwrap_or(0) as u32;
-                            let names_several = hex_utf16(dst).len() > 1;
+                            let names_several = names_several_characters(dst);
                             for (offset, code) in (lo..=hi).enumerate() {
                                 let value = start.wrapping_add(offset as u32);
                                 if names_several {
@@ -1366,7 +1366,7 @@ fn parse_to_unicode(data: &[u8]) -> (BTreeMap<u16, char>, BTreeSet<u16>) {
                             while j < tokens.len() {
                                 match &tokens[j] {
                                     Token2::Hex(dst) => {
-                                        if hex_utf16(dst).len() > 1 {
+                                        if names_several_characters(dst) {
                                             let code = lo.wrapping_add(offset);
                                             if code <= hi {
                                                 multi.insert(code as u16);
@@ -1413,6 +1413,13 @@ fn hex_utf16(hex: &str) -> Vec<u16> {
         .filter(|unit| unit.len() == 4)
         .map(|unit| (unit[0] << 12) | (unit[1] << 8) | (unit[2] << 4) | unit[3])
         .collect()
+}
+
+/// True when a destination names more than one character. A surrogate pair is two
+/// UTF-16 units and one character, so the units are decoded before they are counted;
+/// counting units would mark an emoji as a ligature.
+fn names_several_characters(hex: &str) -> bool {
+    char::decode_utf16(hex_utf16(hex)).count() > 1
 }
 
 enum Token2 {
@@ -5804,6 +5811,10 @@ mod tests {
         assert!(multi.contains(&0x03), "a three-character ligature must be marked multi");
         assert_eq!(map.get(&0x04), Some(&'f'));
         assert!(multi.contains(&0x04), "a two-character ligature must be marked multi");
+        /* A surrogate pair is two units and one character, so it is not a ligature. */
+        let (emoji, several) = parse_to_unicode(b"beginbfchar <05> <D83DDE00> endbfchar");
+        assert_eq!(emoji.get(&0x05), Some(&'\u{1f600}'));
+        assert!(!several.contains(&0x05), "an emoji was marked as a multi-character entry");
     }
 
     #[test]

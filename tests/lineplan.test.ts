@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { placeCalls, splitLineEdit } from '../src/textstyle.ts';
+import { lineModel, placeCalls, splitLineEdit } from '../src/textstyle.ts';
 import type { TextRun } from '../src/textstyle.ts';
 
 /** A line as the app holds it: one span per word, no page characters for spaces. */
@@ -118,13 +118,26 @@ test('a joining backspace and a later edit do not land on each other', () => {
   const words = ['Rejoin', 'the', 'rest'];
   const plan = splitLineEdit(line(words), 'Rejointhe rst', 'cannot empty');
   assert.equal(plan.refusal, null);
-  /* The first call joins two words; everything after it moves by exactly that much. */
+  /* Three words become two. The first new word takes the first range - the one the
+     backspace grew - and the last new word takes the last range, so it keeps the
+     style of the word it replaces and the word in between is the one removed. The
+     space between them is the page's own gap, not a character written into a span. */
   const writes = plan.calls.filter((call) => !call.remove);
   const removals = plan.calls.filter((call) => call.remove);
-  assert.equal(writes.length, 1, 'the joined words are one write');
-  assert.equal(removals.length, 2, 'the two words it swallowed are removed');
-  assert.equal(writes[0].text, 'Rejointhe rst');
+  assert.deepEqual(
+    writes.map((call) => [call.start, call.end, call.text]),
+    [
+      [0, 6, 'Rejointhe'],
+      [9, 13, 'rst'],
+    ],
+  );
+  assert.equal(removals.length, 1, 'the word the backspace swallowed is the one removed');
+  assert.equal(removals[0].start, 6);
   assert.ok(removals.every((call) => call.text === ''), 'a removal carries no text');
+  assert.ok(
+    plan.calls.every((call) => !call.text.includes(' ')),
+    'no call writes a space character into a span',
+  );
 });
 
 /* ------------------------------------------------- what the second review found */
@@ -309,6 +322,60 @@ test('editing two adjacent words writes each into its own span', () => {
       [6, 9, 'an', false],
     ],
     'the second word was merged into the first span and lost its own formatting',
+  );
+});
+
+test('a word drawn in two styles survives an edit, through the line model', () => {
+  /* Built the way the app builds it: characters and words in, runs out. A fixture
+     that writes spaceAfter by hand is what let the first version of this fix pass
+     while the product stayed broken. */
+  const bold = { font: 'LiberationSerif-Bold', font_size: 11, color: '#000000' };
+  const plain = { font: 'LiberationSerif', font_size: 11, color: '#000000' };
+  /* The page holds no space characters: the words are drawn with a gap between them,
+     so the characters run together and the spaces come from lineModel. */
+  const text = 'Rejointherest';
+  const chars = Array.from(text).map((ch, i) => ({
+    index: i,
+    text: ch,
+    bbox: [i * 6, 0, i * 6 + 6, 11] as [number, number, number, number],
+    ...(i < 2 ? bold : plain),
+  }));
+  const words = [
+    { text: 'Rejoin', line_index: 0, bbox: { x0: 0, y0: 0, x1: 36, y1: 11 } },
+    { text: 'the', line_index: 0, bbox: { x0: 36, y0: 0, x1: 54, y1: 11 } },
+    { text: 'rest', line_index: 0, bbox: { x0: 54, y0: 0, x1: 78, y1: 11 } },
+  ];
+  const model = lineModel(chars as never, words, 0);
+  assert.ok(model, 'the line model is built');
+  const plan = splitLineEdit(model.runs, 'Rejoin the rast', 'cannot empty');
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text]),
+    [[9, 13, 'rast']],
+    'the word drawn in two styles was rewritten instead of being left alone',
+  );
+});
+
+test('a two-word stretch replaced by three words keeps the spans it has', () => {
+  const bold = { bold: true };
+  const plain = {};
+  const plan = splitLineEdit(
+    styled([
+      ['aa', bold],
+      ['bb', plain],
+      ['cc', plain],
+    ]),
+    'xx yy zz cc',
+    'cannot empty',
+  );
+  assert.equal(plan.refusal, null);
+  assert.deepEqual(
+    plan.calls.map((call) => [call.start, call.end, call.text]),
+    [
+      [0, 2, 'xx'],
+      [2, 4, 'yy zz'],
+    ],
+    'the first new word lost its own span',
   );
 });
 
