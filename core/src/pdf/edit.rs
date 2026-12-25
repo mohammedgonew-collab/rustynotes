@@ -2528,6 +2528,7 @@ fn pieces_for_run(
     stream: &[StreamChar],
     blocks: &[Block],
     fonts: &BTreeMap<String, FontInfo>,
+    absorb_trailing_space: bool,
 ) -> Result<Vec<Piece>, EditError> {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut last: Option<usize> = None;
@@ -2561,9 +2562,15 @@ fn pieces_for_run(
             "the selection has no printable characters",
         )));
     }
-    // A word gap can be a real space glyph that PDFium reports as a synthetic
-    // space at the run boundary; absorb trailing space codes so the removed span
-    // is the whole run.
+    /* A word gap can be a real space glyph that PDFium reports as a synthetic
+       space at the run boundary. Removing a word has to take that space with it, or
+       the gap it leaves is the width of the word plus the gap after it. Replacing a
+       word must not: the caller sends the word's replacement and nothing else, so a
+       space absorbed here is a space the page loses - the word and the one after it
+       run together, which is a character deleted with no refusal and no warning. */
+    if !absorb_trailing_space {
+        return Ok(pieces);
+    }
     let count = pieces.len();
     for piece in pieces.iter_mut().take(count.saturating_sub(1)) {
         let seg = &blocks[piece.block].segments[piece.segment];
@@ -2634,7 +2641,7 @@ fn pieces_of_range(
             "the words of the added line cannot be traced back to the runs that draw them",
         )));
     };
-    let mut pieces = pieces_for_run(&pairing.matched, stream, blocks, fonts)?;
+    let mut pieces = pieces_for_run(&pairing.matched, stream, blocks, fonts, true)?;
     /* A word the page draws in two runs is a word whose glyphs are split across two
        fonts. Taking it whole would mean choosing which run draws it, and either choice
        is a substitution, so it is refused and the reason names the word. Whether the two
@@ -3743,7 +3750,7 @@ fn edit_on_doc(
     // a run in a smaller size - after the words it sits between, so a perfectly
     // ordinary line decoded as "difficult to determine, is since a" against the
     // page's "is difficult to determine, since a" and the edit refused.
-    let pieces = pieces_for_run(&matched, &stream, &blocks, &fonts)?;
+    let pieces = pieces_for_run(&matched, &stream, &blocks, &fonts, false)?;
 
     let first = &pieces[0];
     let first_seg = &blocks[first.block].segments[first.segment];
