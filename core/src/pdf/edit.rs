@@ -5804,6 +5804,52 @@ mod width_tests {
         vec![Item::Codes(codes.to_vec())]
     }
 
+    /// The compensation the write path adds when it replaces codes inside a TJ.
+    ///
+    /// A TJ carries kerning numbers between its codes, and the rewrite keeps the
+    /// numbers outside the replaced range. If the replacement is wider or narrower
+    /// than what it replaced, the numbers after it would move everything that
+    /// follows, so the write path adds one compensating kern. This test holds that
+    /// number to its promise: with kerns on both sides of the edit, the width of the
+    /// whole run comes out the same.
+    #[test]
+    fn a_kerning_pair_on_either_side_of_an_edit_does_not_move_the_tail() {
+        let font = font_simple(&[(0x41, 600.0), (0x42, 500.0), (0x43, 700.0)]);
+        let seg = text_state(10.0, 0.0, 0.0, 1.0);
+        let before = vec![
+            Item::Codes(vec![0x41]),
+            Item::Kern(-80.0),
+            Item::Codes(vec![0x42]),
+            Item::Kern(40.0),
+            Item::Codes(vec![0x43]),
+        ];
+        let whole = measure_run(&font, &before, 0, 3, &seg).expect("the run measures");
+        let old = measure_run(&font, &before, 1, 2, &seg).expect("the edited code measures");
+        let scale = seg.size * seg.horizontal_scale;
+        assert!(scale.abs() > f32::EPSILON, "the text state must scale");
+
+        // Same width, then wider, then narrower: the tail stays put in all three.
+        for width in [500.0f32, 600.0, 400.0] {
+            let new_width = width / 1000.0 * seg.size * seg.horizontal_scale;
+            let kern = (new_width - old) * 1000.0 / scale;
+            let after = vec![
+                Item::Codes(vec![0x41]),
+                Item::Kern(-80.0),
+                Item::Codes(vec![0x42]),
+                Item::Kern(kern),
+                Item::Kern(40.0),
+                Item::Codes(vec![0x43]),
+            ];
+            let measured = measure_run(&font, &after, 0, 3, &seg).expect("the rewritten run measures");
+            assert!(
+                (measured - whole).abs() < 1e-3,
+                "a replacement {} pt wide moved the line by {} pt",
+                new_width,
+                measured - whole
+            );
+        }
+    }
+
     // 1. The width of a known string, against a number worked out by hand.
     #[test]
     fn a_known_string_measures_the_widths_the_font_gives() {
