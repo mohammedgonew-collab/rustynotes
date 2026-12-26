@@ -84,7 +84,7 @@ import { growPlan, growWidth, pageLines, rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
-import { applyCalls, boxRange, cssFont, lineModel, pageColours, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
+import { applyCalls, boxRange, cssFont, emptyBoxRanges, lineModel, pageColours, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
 import type { EditBand, TextRun } from './textstyle';
 import { createWriteQueue } from './textwrite';
 import type { WriteQueue, WriteRequest } from './textwrite';
@@ -4146,13 +4146,16 @@ const friendlyFontName = (base: string): string => {
           return;
         }
         // A keyboard deletion that emptied the box is deliberate. A blank paste is not.
-        /* One range per word. The page has no space characters, so a range that
-           spans words asks the engine to cut a stretch its own text layer does not
-           describe as one word, and the mock bridge - which resolves a range to the
-           word it starts in - cut a different word altogether. */
-        const ranges = box.bands.flatMap((band) =>
-          band.runs.flatMap((run) => run.spans.map(({ start, end }) => ({ start, end }))),
-        );
+        /* One range per line, not one per word. A batch of one range per word is
+           refused as overlapping ranges - each takes the page's trailing space with
+           it, so two consecutive words end up touching - and the box then showed the
+           error over a line it had already cleared, one keystroke at a time. A line
+           whose words are already gone needs no call at all. */
+        const ranges = emptyBoxRanges(box.bands);
+        if (ranges.length === 0) {
+          closeTextEdit(box);
+          return;
+        }
         setTextEdit({ ...box, busy: true, error: null });
         try {
           await api.deletePageText(box.page, ranges, false);

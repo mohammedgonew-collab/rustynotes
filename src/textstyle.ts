@@ -988,6 +988,33 @@ export function boxRange(
   return { start: first.start, end: last.end };
 }
 
+/**
+ * The ranges one empty box needs: one per line it covers.
+ *
+ * A line's words sit in one span each, and the page draws a space of its own between
+ * them. A batch of one range per word is not a delete the engine will serve: each of
+ * those ranges takes the page's trailing space with it, so the spans the batch records
+ * for two consecutive words touch, and the batch is refused as overlapping ranges -
+ * after the words have already gone, one keystroke at a time, which is the red box he
+ * saw on a line he had just cleared. One range over the whole line is the shape the
+ * page's own delete uses, and the engine serves it.
+ *
+ * A line the box has already emptied holds holes and no characters; it needs no call at
+ * all, so it contributes no range.
+ */
+export function emptyBoxRanges(bands: EditBand[]): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  for (const band of bands) {
+    const live = band.runs.flatMap((run) => run.spans).filter((span) => !span.hole);
+    if (live.length === 0) continue;
+    out.push({
+      start: Math.min(...live.map((span) => span.start)),
+      end: Math.max(...live.map((span) => span.end)),
+    });
+  }
+  return out;
+}
+
 /** Verify projected indices against fresh extraction before reusing them to write.
  * Display spaces can be synthetic, so check the glyphs and the line coordinates.
  *
