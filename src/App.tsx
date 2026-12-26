@@ -4163,17 +4163,17 @@ const friendlyFontName = (base: string): string => {
            move of its own yet, so a stroke that would travel is reported as staying
            rather than silently left behind. */
         const data = pageCache[page];
+        const strokeBox = (stroke: { points: { x: number; y: number }[] }) => {
+          const xs = stroke.points.map((p) => p.x);
+          const ys = stroke.points.map((p) => p.y);
+          return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+        };
         const marks: Markish[] = [
           ...(data?.boxes ?? []).map((row) => ({ id: row.id, kind: 'box' as const, bbox: row.bbox })),
           ...(data?.images ?? []).map((row) => ({ id: row.id, kind: 'image' as const, bbox: row.bbox })),
+          ...(data?.strokes ?? []).map((row) => ({ id: row.id, kind: 'stroke' as const, bbox: strokeBox(row) })),
         ];
-        const { moving, staying: crossed } = marksForNudge(marks, rect);
-        const staying = crossed + (data?.strokes ?? []).filter((stroke) => {
-          const xs = stroke.points.map((p) => p.x);
-          const ys = stroke.points.map((p) => p.y);
-          const bbox = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
-          return bbox.x1 > rect.x0 && bbox.x0 < rect.x1 && bbox.y1 > rect.y0 && bbox.y0 < rect.y1;
-        }).length;
+        const { moving, staying } = marksForNudge(marks, rect);
 
         const report = await api.nudgeText(page, [range], dx, dy);
 
@@ -4187,7 +4187,8 @@ const friendlyFontName = (base: string): string => {
           const to = movedBox(mark.bbox, dx, dy);
           try {
             if (mark.kind === 'box') await api.moveBox(mark.id, page, to, nowSeconds());
-            else await api.moveImage(mark.id, page, to, nowSeconds());
+            else if (mark.kind === 'image') await api.moveImage(mark.id, page, to, nowSeconds());
+            else await api.moveStroke(mark.id, page, dx, dy, nowSeconds());
             moved.push(mark);
           } catch {
             /* A mark that cannot be moved stays where it is; the text still moved and
@@ -4210,7 +4211,8 @@ const friendlyFontName = (base: string): string => {
             for (const mark of moved) {
               const to = mark.bbox;
               if (mark.kind === 'box') await api.moveBox(mark.id, page, to, nowSeconds()).catch(() => undefined);
-              else await api.moveImage(mark.id, page, to, nowSeconds()).catch(() => undefined);
+              else if (mark.kind === 'image') await api.moveImage(mark.id, page, to, nowSeconds()).catch(() => undefined);
+              else await api.moveStroke(mark.id, page, -dx, -dy, nowSeconds()).catch(() => undefined);
             }
             forgetChars(page);
             await loadPage(page, true);
@@ -4954,7 +4956,8 @@ const friendlyFontName = (base: string): string => {
             /* The marks that travelled with the text come back with it. */
             for (const mark of step.marks) {
               if (mark.kind === 'box') await api.moveBox(mark.id, step.page, mark.bbox, nowSeconds()).catch(() => undefined);
-              else await api.moveImage(mark.id, step.page, mark.bbox, nowSeconds()).catch(() => undefined);
+              else if (mark.kind === 'image') await api.moveImage(mark.id, step.page, mark.bbox, nowSeconds()).catch(() => undefined);
+              else await api.moveStroke(mark.id, step.page, -step.dx, -step.dy, nowSeconds()).catch(() => undefined);
             }
             forgetChars(step.page);
             await loadPage(step.page, true);

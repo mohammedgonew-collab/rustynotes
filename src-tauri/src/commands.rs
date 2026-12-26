@@ -2643,6 +2643,23 @@ pub fn nudge_text(
     session.nudge_text(page, &ranges, dx, dy).map_err(|e| e.to_string())
 }
 
+/// Moves one ink stroke by a delta in page points.
+///
+/// Every point travels, so a pen mark stays on the words it was drawn over.
+#[tauri::command]
+pub fn move_stroke(
+    state: State<'_, AppState>,
+    id: i64,
+    page: usize,
+    dx: f32,
+    dy: f32,
+    now: i64,
+) -> Result<InkStroke, String> {
+    let mut guard = state.session.lock().map_err(|_| POISONED.to_string())?;
+    let session = guard.as_mut().ok_or_else(|| NO_DOCUMENT.to_string())?;
+    session.move_stroke_mark(id, page, dx, dy, now).map_err(|e| e.to_string())
+}
+
 /// Removes one page object.
 #[tauri::command]
 pub fn delete_page_object(

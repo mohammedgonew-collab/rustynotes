@@ -1607,6 +1607,36 @@ impl Session {
         Ok(image)
     }
 
+    /// Moves one ink stroke by a delta in page points, the same way a box or a picture
+    /// moves: every point travels, so a pen mark stays on the words it was drawn over.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::MarkNotFound`] when the id is not a stroke on this file,
+    /// [`AppError::Marks`] when a point would land off the page, and
+    /// [`AppError::Store`] when the row cannot be written.
+    pub fn move_stroke_mark(
+        &mut self,
+        id: MarkId,
+        page_index: usize,
+        dx: f32,
+        dy: f32,
+        now: i64,
+    ) -> Result<InkStroke, AppError> {
+        self.check_page(page_index)?;
+        let mut stroke = self.find_stroke(id)?.ok_or(AppError::MarkNotFound(id))?;
+        let (page_width, page_height) = self.page_size_pts(page_index)?;
+        for point in &mut stroke.points {
+            point.x += dx;
+            point.y += dy;
+        }
+        stroke.page_index = page_index;
+        stroke.updated_at = now;
+        marks::validate_stroke(&stroke, page_width, page_height)?;
+        self.store.update_stroke(&stroke)?;
+        Ok(stroke)
+    }
+
     pub fn delete_rect(&mut self, id: MarkId) -> Result<bool, AppError> {
         Ok(self.store.delete_rect(id)?)
     }
@@ -1621,6 +1651,21 @@ impl Session {
 
     pub fn delete_box(&mut self, id: MarkId) -> Result<bool, AppError> {
         Ok(self.store.delete_box(id)?)
+    }
+
+    /// Finds one ink stroke by id, whichever page it is on.
+    fn find_stroke(&self, id: MarkId) -> Result<Option<InkStroke>, AppError> {
+        for page in 0..self.page_count() {
+            if let Some(found) = self
+                .store
+                .strokes_for_page(&self.file_hash, page)?
+                .into_iter()
+                .find(|s| s.id == id)
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     /// Finds one text box by id, whichever page it is on.

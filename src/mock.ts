@@ -1528,6 +1528,10 @@ export function createMockApi() {
       throw new Error('the text nudge needs the desktop engine');
     },
 
+    async moveStroke(): Promise<Stroke> {
+      throw new Error('moving ink needs the desktop engine');
+    },
+
     async deletePageObject(): Promise<PageObject[]> {
       throw new Error('the object editor needs the desktop engine');
     },

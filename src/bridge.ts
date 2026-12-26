@@ -1230,6 +1230,10 @@ const realApi = {
      the message, and changes nothing. */
   moveImage: (id: number, pageIndex: number, bbox: BBox, now: number) =>
     invoke<ImageMark>('move_image', { id, pageIndex, bbox, now }),
+  /* A pen stroke moves the way a box does: every point travels, so the mark stays on
+     the words it was drawn over. */
+  moveStroke: (id: number, pageIndex: number, dx: number, dy: number, now: number) =>
+    invoke<Stroke>('move_stroke', { id, page: pageIndex, dx, dy, now }),
   moveBox: (id: number, pageIndex: number, bbox: BBox, now: number) =>
     invoke<TextBox>('move_box', { id, pageIndex, bbox, now }),
   /* The stored PNG or JPEG bytes for one placed image. */
