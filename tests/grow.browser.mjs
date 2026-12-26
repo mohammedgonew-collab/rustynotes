@@ -72,7 +72,12 @@ const probe = (page) => page.evaluate(() => ({
   tone: document.querySelector('.statusbar__flash')?.dataset.tone ?? '',
 }));
 
-test('Grow widens the box into the page and the next line comes up into it', async () => {
+/* Skipped while the control is hidden. The panel has no Grow button until the engine
+   refuses to close a gap across something drawn on the page (529caa4 hid it, and the
+   engine moved text out of every box below the line it emptied - see
+   core/tests/close_gap_paint.rs). This is the acceptance test for when the control
+   comes back: unskip it in the same change that reverts 529caa4. */
+test.skip('Grow widens the box into the page and the next line comes up into it', async () => {
   const browser = await puppeteer.launch({
     executablePath: process.env.CHROME_BIN ?? '/usr/bin/google-chrome',
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
