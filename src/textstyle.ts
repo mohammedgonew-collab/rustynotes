@@ -28,6 +28,21 @@ export type TextSpan = {
    * every index this module hands the engine has to ignore that difference.
    */
   spaceAfter?: boolean;
+  /**
+   * True when the page draws a space of its own right after this word, as one more
+   * character in the text layer. A delete takes that space with the word it deletes
+   * (`pieces_for_run` in the engine), so a removal has to name it: a range that stops
+   * at the word leaves the editor counting one character fewer than the page lost, and
+   * every range after it in the box lands one early.
+   */
+  spaceChar?: boolean;
+  /**
+   * A place on the line a word was deleted from, kept until the box closes. It has no
+   * characters - the page no longer has any there - so it can never be written; it is
+   * what keeps the gap the deleted word left in the box, so the word typed in its place
+   * is separated from its neighbour instead of running into it.
+   */
+  hole?: boolean;
 };
 
 export type TextRun = {
@@ -321,6 +336,10 @@ export function lineModel(
         end: group[group.length - 1].index + 1,
         text: group.map((char) => char.text).join(''),
       };
+      /* The page's own space character, when it has one, is the character right after
+         the word: `own` above keeps only the word's own glyphs. */
+      const after = chars.find((char) => char.index === span.end);
+      if (after && !isBreak(after) && after.text.trim() === '') span.spaceChar = true;
       const last = runs[runs.length - 1];
       const same =
         last &&
@@ -387,6 +406,12 @@ export type EditCall = {
   oldText: string;
   /** True when this call removes the characters instead of rewriting them. */
   remove?: boolean;
+  /**
+   * True when `end` is one past the span it names, over the page's own space
+   * character: the engine takes that space with a deleted word, so a removal names it
+   * rather than letting the page lose a character the plan did not count.
+   */
+  spaceEnd?: boolean;
 };
 
 export type EditPlan = {
@@ -415,6 +440,7 @@ export function splitLineEdit(
   cannotJoin = 'the page holds one space between two words, so two spaces in a row cannot be written',
   ambiguous = 'the line repeats a word in more than one style, so this edit could fall on either one',
   cannotRestyle = 'this word is drawn in two styles, and a write covers one of them, so it cannot be rewritten as one word',
+  deleting = false,
 ): EditPlan {
   const oldText = runs.map((run) => run.text).join('');
   if (newText === oldText) return { calls: [], refusal: null };
@@ -426,7 +452,7 @@ export function splitLineEdit(
   const oldWords = pageWords(spans);
   if (oldWords.length === 0) return { calls: [], refusal: null };
 
-  const edited = editedWords(newText, cannotJoin);
+  const edited = editedWords(newText, cannotJoin, deleting);
   if (edited.refusal) return { calls: [], refusal: edited.refusal };
   const newWords = edited.words;
   if (newWords.length === 0) return { calls: [], refusal: cannotEmpty };
@@ -525,12 +551,19 @@ export function splitLineEdit(
        other span's characters, so it is refused rather than written as one style. */
     if (word.endSpan !== word.span) return { calls: [], refusal: cannotRestyle };
     const span = spans[word.span];
+    const remove = next.length === 0;
+    /* A removal names the page's space after the word as well: the engine takes it
+       with the word, and a range that stops short of it leaves this module's count of
+       the page one character ahead of the page. */
+    const spaceEnd =
+      remove && word.to === Array.from(span.text).length && span.spaceChar === true;
     calls.push({
       start: span.start + word.from,
-      end: span.start + word.to,
+      end: span.start + word.to + (spaceEnd ? 1 : 0),
       text: next,
       oldText: word.word,
-      remove: next.length === 0,
+      remove,
+      ...(spaceEnd ? { spaceEnd: true } : {}),
     });
   }
   return { calls, refusal: null };
@@ -624,7 +657,11 @@ function pageWords(spans: TextSpan[]): PageWord[] {
  * is nowhere for a second space to go. Two spaces in a row are refused rather than
  * quietly collapsed: collapsing them would change what was typed without saying so.
  */
-function editedWords(text: string, doubleSpace: string): { words: string[]; refusal: string | null } {
+function editedWords(
+  text: string,
+  doubleSpace: string,
+  deleting = false,
+): { words: string[]; refusal: string | null } {
   const words: string[] = [];
   let at = 0;
   while (at < text.length) {
@@ -638,7 +675,12 @@ function editedWords(text: string, doubleSpace: string): { words: string[]; refu
       at += 1;
       spaces += 1;
     }
-    if (spaces > 1 && at < text.length) return { words, refusal: doubleSpace };
+    /* Two spaces in a row are two gaps, and the page holds one. A deletion is the one
+       case where the second space is not something he typed: taking a word out from
+       between two words leaves the space on either side of it, and the page's answer is
+       one gap. Refusing there refused every deletion of a word that had a word on each
+       side of it, which is the edit this whole path exists for. */
+    if (spaces > 1 && at < text.length && !deleting) return { words, refusal: doubleSpace };
   }
   return { words, refusal: null };
 }
@@ -785,11 +827,16 @@ export type BoxPlan = {
  * plan is only right while they still describe the page's own characters, which is
  * what `applyCalls` keeps true after every write.
  */
-export function planBoxEdit(bands: EditBand[], value: string, cannotEmpty: string): BoxPlan {
+export function planBoxEdit(
+  bands: EditBand[],
+  value: string,
+  cannotEmpty: string,
+  deleting = false,
+): BoxPlan {
   const lines = value.split('\n');
   const calls: EditCall[] = [];
   for (let at = 0; at < bands.length; at += 1) {
-    const plan = splitLineEdit(bands[at].runs, lines[at] ?? '', cannotEmpty);
+    const plan = splitLineEdit(bands[at].runs, lines[at] ?? '', cannotEmpty, undefined, undefined, undefined, deleting);
     if (plan.refusal) return { calls: [], refusal: plan.refusal };
     calls.push(...plan.calls);
   }
@@ -824,8 +871,12 @@ export function applyCalls(bands: EditBand[], calls: EditCall[]): EditBand[] {
     const end = call.end + shift;
     /* A call covers a word, and a word is usually a whole span but not always, so
        the slot is the span that contains the range rather than the span that starts
-       at it. */
-    const index = slots.findIndex((slot) => slot.span.start <= start && end <= slot.span.end);
+       at it. A removal may name one character past its span - the page's own space,
+       which the engine takes with the word - and that character belongs to no span. */
+    const over = call.remove && call.spaceEnd ? 1 : 0;
+    const index = slots.findIndex((slot) =>
+      slot.span.start <= start && end - over <= slot.span.end && end <= slot.span.end + over,
+    );
     if (index < 0) continue;
     const slot = slots[index];
     const span = slot.span;
@@ -863,6 +914,27 @@ export function applyCalls(bands: EditBand[], calls: EditCall[]): EditBand[] {
           end: span.end + delta,
           text: chars.slice(right).join(''),
           spaceAfter: span.spaceAfter,
+        },
+      });
+    }
+    /* The word is gone and the gap it left is not: a hole stays where it was, so the
+       next word typed there is written as a word of its own and not run into the one
+       after it. A hole at the front of a line owns the gap, because no word is left in
+       the box to carry it. */
+    if (call.remove && left === 0 && end >= span.end) {
+      pieces.push({
+        band: slot.band,
+        style: slot.style,
+        span: {
+          start,
+          end: start,
+          text: '',
+          hole: true,
+          /* The hole keeps the gap the word left: the page holds one gap where the
+             word was, and the box has to show room for a word to be typed into it, on
+             both sides. At the front of a line there is no word before it, so the gap
+             it keeps is the only one. */
+          spaceAfter: Boolean(span.spaceAfter),
         },
       });
     }

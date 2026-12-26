@@ -60,10 +60,13 @@ test('a word the buffer empties is a removal, not an empty write', () => {
   const { calls } = planBoxEdit([band], 'ab xyz', 'refused');
   assert.deepEqual(calls, [{ start: 12, end: 14, text: '', oldText: 'cd', remove: true }]);
   const after = applyCalls([band], calls);
-  assert.equal(after[0].value, 'ab xyz');
+  assert.equal(after[0].value, 'ab  xyz');
+  /* The gap the removed word left stays on the band as a hole: no characters, so it
+     can never be written, and it is what keeps the words on either side of it apart
+     when one is typed into the place the removed word had. */
   assert.deepEqual(
     after[0].runs.flatMap((run) => run.spans.map(({ start, end, text }) => [start, end, text])),
-    [[10, 12, 'ab'], [12, 15, 'xyz']],
+    [[10, 12, 'ab'], [12, 12, ''], [12, 15, 'xyz']],
   );
 });
 
@@ -79,4 +82,44 @@ test('do not reuse a projected range that resolves to different page glyphs or a
   assert.equal(rangesMatchPage([single], chars), true);
   assert.equal(rangesMatchPage([single], chars.map((c) => ({ ...c, text: 'x' }))), false);
   assert.equal(rangesMatchPage([single], chars.map((c) => ({ ...c, bbox: [10, 50, 11, 60] }))), false);
+});
+
+/* The page's own space characters: "ab cd xyz" written as eleven characters, spaces
+   included, which is what a real extraction carries. The engine takes the space after a
+   deleted word with it, so a removal has to name that space, or the box counts one
+   character fewer than the page lost and every range after it lands one early. */
+const spaced: EditBand = {
+  line: 0,
+  rect,
+  value: 'ab cd xyz',
+  runs: [
+    {
+      start: 20,
+      end: 29,
+      text: 'ab cd xyz',
+      style: plain,
+      spans: [
+        { start: 20, end: 22, text: 'ab', spaceAfter: true, spaceChar: true },
+        { start: 23, end: 25, text: 'cd', spaceAfter: true, spaceChar: true },
+        { start: 26, end: 29, text: 'xyz' },
+      ],
+    },
+  ],
+};
+
+test('a removal names the page space the engine takes with the word', () => {
+  const { calls } = planBoxEdit([spaced], 'ab xyz', 'refused');
+  assert.deepEqual(calls, [{ start: 23, end: 26, text: '', oldText: 'cd', remove: true, spaceEnd: true }]);
+  const after = applyCalls([spaced], calls);
+  /* Three characters left the page - the two of the word and the space the engine takes
+     with it - and the word after it moved by three, not by the two the word is long. */
+  assert.deepEqual(
+    after[0].runs.flatMap((run) => run.spans.map(({ start, end, text }) => [start, end, text])),
+    [[20, 22, 'ab'], [23, 23, ''], [23, 26, 'xyz']],
+  );
+});
+
+test('a word with no space character after it is removed as its own length', () => {
+  const { calls } = planBoxEdit([band], 'ab xyz', 'refused');
+  assert.equal(calls[0].spaceEnd, undefined);
 });

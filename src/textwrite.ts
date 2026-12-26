@@ -35,6 +35,13 @@ export type WriteRequest = {
   value: string;
   /** True for a delete, which leaves the editor open; false for Enter. */
   keepOpen: boolean;
+  /**
+   * True when the change is the keyboard taking characters out. A buffer shorter
+   * than the page is not the same thing: a word replaced by a letter is shorter too.
+   * The difference is what decides whether two spaces in a row are the gap a removed
+   * word left behind or two gaps he typed.
+   */
+  deleting?: boolean;
 };
 
 export type WriteRunner = (request: WriteRequest) => Promise<void>;

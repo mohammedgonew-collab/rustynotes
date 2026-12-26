@@ -4174,7 +4174,20 @@ const friendlyFontName = (base: string): string => {
          does not fit the space the old text left, and it says which.
          A box is several lines and each line is its own set of runs, so every line is
          still planned before anything is sent: one refusal anywhere refuses the box. */
-      const plan = planBoxEdit(box.bands, next, strings.editAcrossRuns);
+      /* A shorter buffer is a deletion: taking a word out from between two words
+         leaves a space on either side of it, and the page holds one gap there. */
+      /* A box that has had a word deleted from it shows the gap that word left as a
+         run of two spaces. The page holds one gap there, so a run of spaces in this
+         box is one gap and not something he typed. */
+      const hole = box.bands.some((band) =>
+        band.runs.some((run) => run.spans.some((span) => span.hole === true)),
+      );
+      const plan = planBoxEdit(
+        box.bands,
+        next,
+        strings.editAcrossRuns,
+        request.deleting === true || hole,
+      );
       if (plan.refusal) {
         setTextEdit((current) =>
           current ? { ...current, error: plan.refusal } : current,
@@ -4342,11 +4355,11 @@ const friendlyFontName = (base: string): string => {
      dropped, and a held Backspace is one write per round trip rather than one per
      character. */
   const commitTextEdit = useCallback(
-    (keepOpen = false, typed?: string) => {
+    (keepOpen = false, typed?: string, deleting = false) => {
       const box = editBox.current;
       if (!box) return;
       editWrites.current?.push(
-        { serial: box.serial, value: typed ?? box.value, keepOpen },
+        { serial: box.serial, value: typed ?? box.value, keepOpen, deleting },
         writeTextEdit,
       );
       /* Enter is not a keystroke to be spaced out: what is waiting goes now, so the
@@ -5760,7 +5773,7 @@ const friendlyFontName = (base: string): string => {
                that letter over the word mid-word left the old letters on the page with
                the new text written around them. A replacement is composed and written
                when he finishes it. */
-            if (deleting && shrink && (value.trim() || clearing)) commitTextEdit(true, value);
+            if (deleting && shrink && (value.trim() || clearing)) commitTextEdit(true, value, true);
           }}
           onEditCommit={() => void commitTextEdit()}
           onEditCancel={() => void cancelTextEdit()}
