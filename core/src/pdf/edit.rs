@@ -3491,7 +3491,25 @@ fn embed_fallback(
        the word; a face that draws it at another width costs him the line's rhythm.
        The word wins. */
     if !arabic && !covers(program) {
-        program = FALLBACK_LAST_RESORT;
+        /* Before the untouched Noto last resort, the DejaVu face: the marks his
+           handouts use as bullets and emphasis - the star, the pencil, the small
+           square - are added to DejaVu (assets/symbols/add-symbols.py) and to no
+           other bundled face, so a modified file stays a DejaVu file under
+           DejaVu's licence. The same bytes and the same name as the Arabic
+           fallback, so a file that gets both kinds of edit still carries one copy
+           of the program. */
+        let (symbols, symbol_basefont, symbol_resource) = if bold {
+            (ARABIC_SANS_BOLD, ARABIC_SANS_BOLD_BASEFONT, ARABIC_SANS_BOLD_RESOURCE)
+        } else {
+            (ARABIC_SANS, ARABIC_SANS_BASEFONT, ARABIC_SANS_RESOURCE)
+        };
+        if covers(symbols) {
+            program = symbols;
+            basefont = symbol_basefont;
+            resource = symbol_resource;
+        } else {
+            program = FALLBACK_LAST_RESORT;
+        }
     }
     if arabic {
         // The shapes the joiner produces decide this, not the letters: it is the
@@ -7078,6 +7096,91 @@ mod mac_only_cmap {
             None,
             "/Differences names glyphs, so the codes are not glyph numbers"
         );
+    }
+
+    /* The marks his handouts use as bullets and emphasis were in none of the
+       bundled faces, so an edit to a line carrying one was refused before
+       anything was written. They live in the two DejaVu faces only: DejaVu's
+       licence allows added glyphs and a renamed face, the Noto faces are left
+       exactly as they shipped. */
+    fn bare_page() -> (Document, lopdf::ObjectId) {
+        let mut doc = Document::with_version("1.7");
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()]),
+            ),
+        ]));
+        (doc, page_id)
+    }
+
+    fn embedded_basefont(doc: &Document, page_id: lopdf::ObjectId, resource: &str) -> String {
+        let page = doc.get_object(page_id).and_then(Object::as_dict).expect("page dict");
+        let resources = resolve(doc, page.get(b"Resources").expect("resources"));
+        let fonts = resolve(doc, resources.as_dict().expect("resources dict").get(b"Font").expect("fonts"));
+        let font = resolve(doc, fonts.as_dict().expect("fonts dict").get(resource.as_bytes()).expect("font"));
+        font.as_dict()
+            .expect("font dict")
+            .get(b"BaseFont")
+            .and_then(Object::as_name)
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .expect("base font")
+    }
+
+    #[test]
+    fn the_bundled_dejavu_faces_draw_the_handout_marks() {
+        for (name, program) in [
+            ("DejaVuSans-Arabic", ARABIC_SANS),
+            ("DejaVuSans-Bold-Arabic", ARABIC_SANS_BOLD),
+        ] {
+            let face = ttf_parser::Face::parse(program, 0).expect("the bundled face parses");
+            for mark in ['\u{2605}', '\u{270E}'] {
+                let gid = face
+                    .glyph_index(mark)
+                    .unwrap_or_else(|| panic!("{name} carries no glyph for {mark:?}"));
+                assert!(gid.0 != 0, "{name}: {mark:?} maps to .notdef");
+                let draws = face.glyph_bounding_box(gid).is_some()
+                    || face.glyph_hor_advance(gid).unwrap_or(0) > 0;
+                assert!(draws, "{name}: {mark:?} has no outline");
+            }
+        }
+    }
+
+    #[test]
+    fn the_star_is_drawn_at_the_size_the_handouts_use() {
+        let face = ttf_parser::Face::parse(ARABIC_SANS, 0).expect("face");
+        let gid = face.glyph_index('\u{2605}').expect("star");
+        let units = face.units_per_em() as f32;
+        let advance = face.glyph_hor_advance(gid).expect("advance") as f32 / units;
+        let bbox = face.glyph_bounding_box(gid).expect("outline");
+        let ink = (bbox.y_max - bbox.y_min) as f32 / units;
+        /* Linux Libertine's star is what his pages draw: 0.506 em of ink in a
+           0.61 em advance. DejaVu's own star fills 0.728 em in a 0.897 em box,
+           half again as large at the same point size, which is corruption on a
+           bullet, so the copied outline is scaled to match. */
+        assert!((advance - 0.61).abs() < 0.005, "the star's advance is {advance} em");
+        assert!((ink - 0.506).abs() < 0.01, "the star's ink is {ink} em tall");
+    }
+
+    #[test]
+    fn a_symbol_run_is_embedded_in_the_dejavu_face() {
+        let (mut doc, page_id) = bare_page();
+        let (codes, widths, resource) =
+            embed_fallback(&mut doc, page_id, "\u{2605}", false, false, false).expect("the star is drawn");
+        assert_eq!(codes.len(), 1);
+        assert!(widths.contains_key(&codes[0]), "the star has no width");
+        let base = embedded_basefont(&doc, page_id, &resource);
+        assert_eq!(base, ARABIC_SANS_BASEFONT, "a star was embedded as {base}");
+    }
+
+    #[test]
+    fn ordinary_text_still_uses_the_metric_face() {
+        let (mut doc, page_id) = bare_page();
+        let (_, _, resource) = embed_fallback(&mut doc, page_id, "Acute abdomen", false, false, false)
+            .expect("plain text is set");
+        let base = embedded_basefont(&doc, page_id, &resource);
+        assert_eq!(base, FALLBACK_BASEFONT, "plain text was embedded as {base}");
     }
 
 }

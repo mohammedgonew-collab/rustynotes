@@ -1,0 +1,58 @@
+Symbols added to the bundled DejaVu faces
+=========================================
+
+core/assets/symbols/add-symbols.py copies twelve marks into DejaVuSans-Arabic.ttf
+and DejaVuSans-Bold-Arabic.ttf. They are the marks the lecture handouts use as
+bullets and emphasis (black star, pencil, small black square, and the rest of
+that bullet family) and none of the bundled faces carried them, so an edit to a
+line holding one was refused.
+
+Source of the outlines: DejaVu Sans 2.37, /usr/share/fonts/truetype/dejavu/
+DejaVuSans.ttf on a Debian system. DejaVu is already the family behind the two
+bundled Arabic subsets.
+
+Licence of the source, from /usr/share/doc/fonts-dejavu-core/copyright:
+
+    Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
+    Bitstream Vera is a trademark of Bitstream, Inc.
+    DejaVu changes are in public domain.
+    License: bitstream-vera
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of the fonts accompanying this license ("Fonts") and associated documentation
+    files (the "Font Software"), to reproduce and distribute the Font Software,
+    including without limitation the rights to use, copy, merge, publish,
+    distribute, and/or sell copies of the Font Software, and to permit persons to
+    whom the Font Software is furnished to do so, subject to the following
+    conditions:
+
+    The above copyright and trademark notices and this permission notice shall be
+    included in all copies of one or more of the Font Software typefaces.
+
+    The Font Software may be modified, altered, or added to, and in particular the
+    designs of glyphs or characters in the Fonts may be modified and additional
+    glyphs or characters may be added to the Fonts, only if the fonts are renamed
+    to names not containing either the words "Bitstream" or the word "Vera".
+
+    This License becomes null and void to the extent applicable to Fonts or Font
+    Software that has been modified and is distributed under the "Bitstream Vera"
+    names.
+
+    The Font Software may be sold as part of a larger software package but no copy
+    of one or more of the Font Software typefaces may be sold by itself.
+
+    THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+    OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF COPYRIGHT, PATENT,
+    TRADEMARK, OR OTHER RIGHT.
+
+The two modified files are named DejaVuSans-Arabic.ttf and
+DejaVuSans-Bold-Arabic.ttf: neither name contains "Bitstream" or "Vera", so the
+renaming condition is met. Their name tables keep the notices above, and the PDF
+font name they are embedded under is RNFallbackArabicSans.
+
+No Noto face is modified. NotoSans-Regular.ttf (the last resort) and
+NotoNaskhArabic.ttf are byte-identical to what shipped: they are under the SIL
+Open Font License, which does not allow shipping a modified face under a
+reserved name, and there is no reason to modify them when the marks live in
+DejaVu.
