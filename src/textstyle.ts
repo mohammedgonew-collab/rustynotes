@@ -989,6 +989,36 @@ export function boxRange(
 }
 
 /**
+ * How many words a nudge would land on top of.
+ *
+ * A move is his to make, and landing a line on another line is legal - but it costs
+ * the page its text order: search and copy start reporting the two lines interleaved,
+ * and nothing on the page looks wrong. So the app says it before the write, in one
+ * sentence, rather than refusing or staying quiet.
+ */
+export function nudgeOverlap(
+  words: { bbox: { x0: number; y0: number; x1: number; y1: number }; text: string }[],
+  rect: { x0: number; y0: number; x1: number; y1: number },
+  dx: number,
+  dy: number,
+): number {
+  const moved = { x0: rect.x0 + dx, y0: rect.y0 + dy, x1: rect.x1 + dx, y1: rect.y1 + dy };
+  let hits = 0;
+  for (const word of words) {
+    if (!word.text.trim()) continue;
+    const box = word.bbox;
+    /* A word that is already inside the selection travels with it. */
+    const inside =
+      box.x0 >= rect.x0 - 0.5 && box.x1 <= rect.x1 + 0.5 && box.y0 >= rect.y0 - 0.5 && box.y1 <= rect.y1 + 0.5;
+    if (inside) continue;
+    const across = box.x1 > moved.x0 + 0.5 && box.x0 < moved.x1 - 0.5;
+    const down = box.y1 > moved.y0 + 0.5 && box.y0 < moved.y1 - 0.5;
+    if (across && down) hits += 1;
+  }
+  return hits;
+}
+
+/**
  * The ranges one empty box needs: one per line it covers.
  *
  * A line's words sit in one span each, and the page draws a space of its own between

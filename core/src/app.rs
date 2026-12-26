@@ -16,7 +16,7 @@ use crate::assemble::{self, Assembly};
 use crate::doc::{self, RecentFile, RecentStore};
 use crate::marks::{self, ImageMark, InkStroke, MarkId, RectMark, StrokeKind, TextBox};
 use crate::model::{normalize_tag, Anchor, BBox, FileHash, Note, NoteId, NoteKind, PdfPoint};
-use crate::pdf::edit::{self, DeleteMode, DeleteReport, EditReport, EditStyle, PageChar, RunTarget};
+use crate::pdf::edit::{self, NudgeReport, DeleteMode, DeleteReport, EditReport, EditStyle, PageChar, RunTarget};
 use crate::pdf::object_edit::{self, PageObject};
 use crate::pdf::text::{extract_page_text, TextError};
 use crate::pdf::{Document, PdfError, TileRect};
@@ -610,6 +610,38 @@ impl Session {
         )?;
         self.write_document(&outcome.bytes)?;
         Ok(outcome.report)
+    }
+
+    /// Moves the text the ranges name, and nothing else, by `(dx, dy)` page points.
+    ///
+    /// This is the arrow-key nudge: the unit that moves is the text block, and the
+    /// selection's own delta is what the conservation check is given, so the file is
+    /// proven to carry exactly that move and no other.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::PageOutOfRange`] for a bad page index, [`AppError::Edit`]
+    /// when the text cannot be located or the write would move something else, and
+    /// [`AppError::Pdf`] / [`AppError::Io`] when the document cannot be read or written.
+    pub fn nudge_text(
+        &mut self,
+        page: usize,
+        ranges: &[(usize, usize)],
+        dx: f32,
+        dy: f32,
+    ) -> Result<NudgeReport, AppError> {
+        if page >= self.page_count() {
+            return Err(AppError::PageOutOfRange(page));
+        }
+        self.editable()?;
+        let targets: Vec<RunTarget> = ranges
+            .iter()
+            .map(|(start, end)| RunTarget { page_index: page, start: *start, end: *end })
+            .collect();
+        let (bytes, report) =
+            edit::nudge_text(self.doc.pdfium_document(), &self.path, page, &targets, dx, dy)?;
+        self.write_document(&bytes)?;
+        Ok(report)
     }
 
     /// Removes runs of text from one page.

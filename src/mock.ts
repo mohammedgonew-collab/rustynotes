@@ -47,6 +47,7 @@ import type {
   Stroke,
   TextBox,
   Word,
+  NudgeReport,
 } from './bridge';
 
 /**
@@ -1521,6 +1522,10 @@ export function createMockApi() {
 
     async movePageObject(): Promise<PageObject[]> {
       throw new Error('the object editor needs the desktop engine');
+    },
+
+    async nudgeText(): Promise<NudgeReport> {
+      throw new Error('the text nudge needs the desktop engine');
     },
 
     async deletePageObject(): Promise<PageObject[]> {

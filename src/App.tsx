@@ -84,7 +84,7 @@ import { growPlan, growWidth, pageLines, rewrap } from './box';
 import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
-import { applyCalls, boxRange, cssFont, emptyBoxRanges, lineModel, pageColours, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
+import { applyCalls, boxRange, cssFont, emptyBoxRanges, lineModel, nudgeOverlap, pageColours, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
 import type { EditBand, TextRun } from './textstyle';
 import { createWriteQueue } from './textwrite';
 import type { WriteQueue, WriteRequest } from './textwrite';
@@ -912,10 +912,19 @@ export default function App() {
     [doc, loadPage, setError],
   );
 
+  /* The last nudge, so undo can put it back. A nudge is exact and reversible: the
+     block moved by (dx, dy), so the same ranges moved by (-dx, -dy) are where it was.
+     It is the most recent write on the page, so it is what undo takes first. */
+  const lastNudge = useRef<{ page: number; ranges: { start: number; end: number }[]; dx: number; dy: number } | null>(
+    null,
+  );
+
   /* Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y all come through here. */
   const stepHistory = useCallback(
     async (direction: 'undo' | 'redo') => {
       if (!doc) return;
+      /* A nudge is handled where the keys are, and it has to go first. */
+      if (direction === 'undo' && lastNudge.current) return;
       const history = historyFor(doc.path);
       try {
         const step = direction === 'undo' ? await history.undo() : await history.redo();
@@ -4115,6 +4124,64 @@ const friendlyFontName = (base: string): string => {
 
   deleteTextRef.current = () => void deleteTextRun();
 
+  /* Arrows on a text selection move what he picked, by a step, and nothing else.
+     The landing is checked first: a move that puts the selection on another line is
+     legal and his, but it costs the page its text order, so he is told before it is
+     written rather than after. */
+  const nudgeSelection = useCallback(
+    async (dx: number, dy: number) => {
+      if (!textSel || busy) return;
+      const page = textSel.page;
+      const words = pageCache[page]?.words ?? [];
+      try {
+        const chars = await loadChars(page);
+        const range = charRange(chars, words, textSel);
+        if (!range) {
+          setFlash({ text: strings.editTextNoRange, tone: 'error' });
+          return;
+        }
+        const picked = chars.filter((char) => char.index >= range.start && char.index < range.end);
+        const rect = picked.reduce(
+          (box, char) => ({
+            x0: Math.min(box.x0, char.bbox[0]),
+            y0: Math.min(box.y0, char.bbox[1]),
+            x1: Math.max(box.x1, char.bbox[2]),
+            y1: Math.max(box.y1, char.bbox[3]),
+          }),
+          { x0: picked[0]?.bbox[0] ?? 0, y0: picked[0]?.bbox[1] ?? 0, x1: picked[0]?.bbox[2] ?? 0, y1: picked[0]?.bbox[3] ?? 0 },
+        );
+        const hits = nudgeOverlap(words, rect, dx, dy);
+        const report = await api.nudgeText(page, [range], dx, dy);
+        lastNudge.current = { page, ranges: [range], dx, dy };
+        forgetChars(page);
+        await loadPage(page, true);
+        setFlash({
+          text: hits > 0
+            ? strings.nudgeOverlap(hits)
+            : strings.nudgeMoved(report.blocks, Math.abs(dy) || Math.abs(dx)),
+          tone: hits > 0 ? 'error' : 'ok',
+        });
+      } catch (reason) {
+        setFlash({ text: String(reason), tone: 'error' });
+      }
+    },
+    [
+      busy,
+      charRange,
+      forgetChars,
+      loadChars,
+      loadPage,
+      nudgeOverlap,
+      pageCache,
+      strings.editTextNoRange,
+      strings.nudgeMoved,
+      strings.nudgeOverlap,
+      textSel,
+    ],
+  );
+  const nudgeSelectionRef = useRef(nudgeSelection);
+  nudgeSelectionRef.current = nudgeSelection;
+
   /* Closing the box: back to the mode he came from, and no selection band left
      behind. The selection does not come back - that is what it did before. */
   const closeTextEdit = useCallback(
@@ -4796,6 +4863,31 @@ const friendlyFontName = (base: string): string => {
       }
 
       if (typing || !doc) return;
+
+      /* Undo of the last nudge, before anything else claims Ctrl+Z: the block moved
+         by a delta, so the same ranges moved back by the opposite one are where they
+         were, and the page's characters are read again with it. */
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'z' &&
+        lastNudge.current
+      ) {
+        event.preventDefault();
+        const step = lastNudge.current;
+        lastNudge.current = null;
+        void (async () => {
+          try {
+            await api.nudgeText(step.page, step.ranges, -step.dx, -step.dy);
+            forgetChars(step.page);
+            await loadPage(step.page, true);
+            setFlash({ text: strings.toastUndone, tone: 'ok' });
+          } catch (reason) {
+            setFlash({ text: String(reason), tone: 'error' });
+          }
+        })();
+        return;
+      }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
 
       /* With the nudge handle on, the arrows belong to the selected picture
@@ -4872,6 +4964,24 @@ const friendlyFontName = (base: string): string => {
          page out from under him on an arrow press is what made the editor unusable
          for anything longer than one line. */
       if (typing) return;
+
+      /* A text selection owns the arrows: he picked what should move, and the arrows
+         move that by a step instead of turning the page. Shift is the coarse step. */
+      if (textSel && !textEdit && mode === 'edit') {
+        const step = event.shiftKey ? 10 : 2;
+        const moves: Record<string, [number, number]> = {
+          ArrowLeft: [-step, 0],
+          ArrowRight: [step, 0],
+          ArrowUp: [0, step],
+          ArrowDown: [0, -step],
+        };
+        const move = moves[event.key];
+        if (move) {
+          event.preventDefault();
+          void nudgeSelectionRef.current(move[0], move[1]);
+          return;
+        }
+      }
 
       /* Shift+O switches what a click can find: words, or pictures and shapes. It is a
          keyboard control until the rail carries a button for it, and it is the one

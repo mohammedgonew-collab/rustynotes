@@ -376,6 +376,9 @@ export interface UiStrings {
   deleteCovered: string;
   /** The words the engine actually removed, so a wrong span is visible at once. */
   deleteRemoved: (text: string) => string;
+  nudgeMoved: (blocks: number, points: number) => string;
+  nudgeOverlap: (words: number) => string;
+  nudgeNothing: string;
   editCovered: string;
   editCoveredArabic: string;
 
@@ -1138,6 +1141,11 @@ const en: UiStrings = {
   deleteLeftGap: 'Deleted, and the gap is left in place',
   deleteCovered: 'The text was painted over rather than cut out, so the old words can still be copied',
   deleteRemoved: (text: string) => `Deleted: "${text}"`,
+  nudgeMoved: (blocks: number, points: number) =>
+    `Moved ${blocks === 1 ? 'one block' : `${blocks} blocks`} by ${points}pt`,
+  nudgeOverlap: (words: number) =>
+    `This lands on ${words === 1 ? 'a line of text' : `${words} words`} already there, and the page's text order will break where they overlap. Move it again to separate them.`,
+  nudgeNothing: 'Nothing to move: select the text first.',
   editCovered: 'The change was painted over the text rather than cut out, so the old words can still be copied',
   editCoveredArabic: 'النص العربي اتحفظ بالطلاء مش بالقص، يعني الكلمات القديمة لسه ينفع تتنقل بالنسخ',
 
@@ -1916,6 +1924,11 @@ const ar: UiStrings = {
   deleteLeftGap: 'اتمسح، والفراغ فضل مكانه',
   deleteCovered: 'النص اتغطى بدل ما يتقص، يعني الكلمات القديمة لسه ينفع تتنقل بالنسخ',
   deleteRemoved: (text: string) => `اتمسح: "${text}"`,
+  nudgeMoved: (blocks: number, points: number) =>
+    `اتحرك ${blocks === 1 ? 'بلوك واحد' : `${blocks} بلوكات`} بمقدار ${points} نقطة`,
+  nudgeOverlap: (words: number) =>
+    `ده بينزل على ${words === 1 ? 'سطر نص موجود' : `${words} كلمة موجودة`}، وترتيب النص في الصفحة هيبوظ عند التزاحم. حرّكه تاني عشان تفصلهم.`,
+  nudgeNothing: 'مفيش حاجة تتحرك: حدد النص الأول.',
   editCovered: 'التعديل اتحفظ بالطلاء بدل القص، يعني الكلمات القديمة لسه ينفع تتنقل بالنسخ',
   editCoveredArabic: 'النص العربي اتحفظ بالطلاء مش بالقص، يعني الكلمات القديمة لسه ينفع تتنقل بالنسخ',
 

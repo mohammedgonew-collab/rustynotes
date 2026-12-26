@@ -2626,6 +2626,23 @@ pub fn move_page_object(
         .map_err(|e| e.to_string())
 }
 
+/// Moves the text the ranges name, and nothing else, by a delta in page points.
+///
+/// The ranges are the character ranges of the selection, exactly as `page_chars`
+/// reports them; the unit that moves is the text block under them.
+#[tauri::command]
+pub fn nudge_text(
+    state: State<'_, AppState>,
+    page: usize,
+    ranges: Vec<(usize, usize)>,
+    dx: f32,
+    dy: f32,
+) -> Result<rustynotes_core::pdf::edit::NudgeReport, String> {
+    let mut guard = state.session.lock().map_err(|_| POISONED.to_string())?;
+    let session = guard.as_mut().ok_or_else(|| NO_DOCUMENT.to_string())?;
+    session.nudge_text(page, &ranges, dx, dy).map_err(|e| e.to_string())
+}
+
 /// Removes one page object.
 #[tauri::command]
 pub fn delete_page_object(

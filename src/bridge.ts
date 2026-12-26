@@ -7,6 +7,15 @@ export type BBox = { x0: number; y0: number; x1: number; y1: number };
 /** What kind of thing a page object is, as the object editor sees it. */
 export type PageObjectKind = 'path' | 'image' | 'text' | 'shading' | 'form' | 'unsupported';
 /** One object a page is drawn from, with the box it covers in page points. */
+export type NudgeReport = {
+  page_index: number;
+  blocks: number;
+  runs: number;
+  dx: number;
+  dy: number;
+  rect: [number, number, number, number];
+};
+
 export type PageObject = {
   index: number;
   kind: PageObjectKind;
@@ -1027,6 +1036,10 @@ const realApi = {
   /* closeGap true pulls the blocks below up by the returned shift. */
   deletePageText: (page: number, ranges: { start: number; end: number }[], closeGap: boolean) =>
     invoke<DeleteTextReport[]>('delete_page_text', { page, ranges, closeGap }),
+  /* Moves the text the ranges name, and nothing else. The unit that moves is the
+     text block under the selection, so a line drawn as several runs travels as one. */
+  nudgeText: (page: number, ranges: { start: number; end: number }[], dx: number, dy: number) =>
+    invoke<NudgeReport>('nudge_text', { page, ranges: ranges.map((r) => [r.start, r.end]), dx, dy }),
   /* The objects a page is drawn from: what a click in edit mode lands on when it
      is not on a word. The anchor is the point he clicked, so the engine can
      refuse an index that no longer covers it rather than editing a neighbour. */

@@ -111,6 +111,7 @@ pub fn run() {
             commands::delete_page_text,
             commands::page_objects,
             commands::move_page_object,
+            commands::nudge_text,
             commands::delete_page_object,
             commands::duplicate_page_object,
             commands::add_page_rect,
