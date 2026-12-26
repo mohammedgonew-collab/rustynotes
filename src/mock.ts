@@ -165,6 +165,29 @@ async function drawThumb(page: number, maxWidthPx: number): Promise<number[]> {
 }
 
 function build(page: number): Built {
+  /* A harness that supplies characters gets a page drawn from them, so a move it
+     makes is visible in the pixels and not only in the numbers. */
+  const fixture = (globalThis as unknown as {
+    __fixtureChars?: { text: string; bbox: number[] }[];
+  }).__fixtureChars;
+  if (fixture) {
+    const nodes = fixture
+      .filter((char) => char.text && char.text !== '\r\n')
+      .map((char) => {
+        const [x0, y0, , y1] = char.bbox;
+        const size = Math.max(1, y1 - y0);
+        return `<text x="${x0}" y="${PAGE_H - y0}" font-family="Arial, Helvetica, sans-serif" font-size="${size}" fill="#000000" xml:space="preserve">${escapeXml(char.text)}</text>`;
+      })
+      .join('');
+    return {
+      svg: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE_W} ${PAGE_H}" width="${PAGE_W}" height="${PAGE_H}"><rect width="${PAGE_W}" height="${PAGE_H}" fill="#ffffff"/>${nodes}</svg>`,
+      )}`,
+      words: [],
+      hasTextLayer: true,
+    };
+  }
+
   const cached = cache.get(page);
   if (cached) return cached;
 

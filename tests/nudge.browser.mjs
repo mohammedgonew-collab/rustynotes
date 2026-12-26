@@ -252,3 +252,68 @@ test('a highlight inside the moved box travels with it, and undo brings it back'
     await browser.close();
   }
 });
+
+test('the pixels move: the line leaves blank rows behind and inks the rows below', async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_BIN ?? '/usr/bin/google-chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    headless: true,
+  });
+  try {
+    const page = await open(browser, false);
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('Digit3');
+    await page.keyboard.up('Shift');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await selectWords(page, 'Gamma', 'delta');
+
+    /* The image the app shows, read as pixels: the rows of "Gamma delta" that carry
+       ink, inside the columns the line occupies. */
+    const rows = () =>
+      page.evaluate(() => {
+        const img = document.querySelector('.page__img');
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const context = canvas.getContext('2d');
+        context.drawImage(img, 0, 0);
+        const height = img.naturalHeight;
+        const inked = [];
+        for (let y = 140; y < 165; y += 1) {
+          const pixels = context.getImageData(58, y, 82, 1).data;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i] < 128) {
+              inked.push(y);
+              break;
+            }
+          }
+        }
+        return { inked, height };
+      });
+
+    const before = await rows();
+    const gammaRows = before.inked.filter((y) => y >= 146 && y <= 158);
+    assert.ok(gammaRows.length > 0, 'the line carries ink before the move');
+    const top = Math.min(...gammaRows);
+
+    await page.keyboard.press('ArrowDown');
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const after = await rows();
+    const afterGamma = after.inked.filter((y) => y >= 146 && y <= 160);
+    console.log('PIXELS:', JSON.stringify({ before: gammaRows, after: afterGamma }));
+    const newTop = Math.min(...afterGamma);
+    assert.equal(newTop, top + 2, 'the line ink starts two rows lower');
+    assert.ok(!after.inked.includes(top), 'the top row it used to ink is now blank');
+    assert.ok(!after.inked.includes(top + 1), 'and so is the next one');
+    assert.ok(after.inked.includes(Math.max(...gammaRows) + 2), 'the row it moved onto carries ink');
+
+    await page.keyboard.down('Control');
+    await page.keyboard.press('KeyZ');
+    await page.keyboard.up('Control');
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const undone = await rows();
+    assert.equal(Math.min(...undone.inked.filter((y) => y >= 146 && y <= 158)), top, 'undo puts the ink back');
+  } finally {
+    await browser.close();
+  }
+});
