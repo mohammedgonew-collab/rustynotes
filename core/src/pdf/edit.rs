@@ -5383,6 +5383,7 @@ pub fn delete_ranges_mode(
            way up lands in clear space and is fine: closing a gap is moving text into
            the room a line left, and that room is empty by definition. */
         let mut landed_on_paint = false;
+        let mut left_its_frame = false;
         for (baseline, size, dy) in &moving {
             let tol = (0.5 * size).max(0.5);
             let mut low = f32::MAX;
@@ -5397,12 +5398,22 @@ pub fn delete_ranges_mode(
                 continue;
             }
             let margin = comfortable_margin(*size);
-            if painted_in(&content, low + dy - margin, high + dy + margin) {
+            let framed = painted_in(&content, low - margin, high + margin);
+            let lands = painted_in(&content, low + dy - margin, high + dy + margin);
+            if lands {
                 landed_on_paint = true;
                 break;
             }
+            /* A line that sat inside something drawn - the footer's own bar, a panel
+               behind a paragraph - and comes up into clear space has been dragged out of
+               its frame: the drawing stays and the text does not. That reads as damage
+               even though no ink overlaps, so it is refused the same way. */
+            if framed {
+                left_its_frame = true;
+                break;
+            }
         }
-        let blocked = painted_in(&content, band_bottom, band_top) || landed_on_paint;
+        let blocked = painted_in(&content, band_bottom, band_top) || landed_on_paint || left_its_frame;
         if blocked {
             // Moving the text would put it over a drawn bar, box or rule that stays put,
             // so the text is removed and the space is left empty instead.

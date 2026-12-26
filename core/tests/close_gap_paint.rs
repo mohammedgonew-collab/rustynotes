@@ -277,3 +277,13 @@ fn a_line_landing_touching_paint_is_refused() {
     assert_eq!(moved, 0, "the text was squeezed onto a rule it lands touching");
     assert!(reason.is_some(), "the refusal did not say why");
 }
+
+#[test]
+fn a_line_dragged_out_of_its_frame_is_refused() {
+    /* A panel drawn behind the last line of the paragraph. The line lands in clear space,
+       so nothing would be drawn over - but it would leave the panel that framed it, which
+       is the running footer case on his handouts: the box stays and the text moves out. */
+    let (moved, reason) = close("gap-frame", Paint::Over(60.0, 635.0, 420.0, 25.0));
+    assert_eq!(moved, 0, "the text was dragged out of the panel it sat in");
+    assert!(reason.is_some(), "the refusal did not say why");
+}
