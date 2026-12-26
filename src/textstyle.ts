@@ -989,13 +989,28 @@ export function boxRange(
 }
 
 /** Verify projected indices against fresh extraction before reusing them to write.
- * Display spaces can be synthetic, so check the glyphs and the line coordinates. */
+ * Display spaces can be synthetic, so check the glyphs and the line coordinates.
+ *
+ * A hole is the place a deleted word was, which the box keeps until it closes so a
+ * word typed there does not run into its neighbour. The page has no characters
+ * there, so the one span that may cover nothing is the one that says it is a hole -
+ * `hole` is set when the hole is made, never read back off an empty span. A span with
+ * no glyphs that is not marked is still a run the page has lost, and it still fails;
+ * so does a run whose characters have moved by one. */
 export function rangesMatchPage(bands: EditBand[], chars: PageChar[]): boolean {
   const compact = (text: string) => text.replace(/\s/g, '');
+  const onBand = (glyphs: PageChar[], band: EditBand) =>
+    glyphs.every(({ bbox }) => (bbox[1] + bbox[3]) / 2 >= band.rect.y0 - 2 &&
+      (bbox[1] + bbox[3]) / 2 <= band.rect.y1 + 2);
   return bands.every((band) => band.runs.every((run) => {
-    const glyphs = chars.filter((char) => char.index >= run.start && char.index < run.end && compact(char.text));
-    return glyphs.length > 0 && compact(glyphs.map((char) => char.text).join('')) === compact(run.text) &&
-      glyphs.every(({ bbox }) => (bbox[1] + bbox[3]) / 2 >= band.rect.y0 - 2 &&
-        (bbox[1] + bbox[3]) / 2 <= band.rect.y1 + 2);
+    const spans: TextSpan[] = run.spans.length > 0 ? run.spans : [run];
+    return spans.every((span) => {
+      if (span.hole) return true;
+      const glyphs = chars.filter(
+        (char) => char.index >= span.start && char.index < span.end && compact(char.text),
+      );
+      return glyphs.length > 0 && compact(glyphs.map((char) => char.text).join('')) === compact(span.text) &&
+        onBand(glyphs, band);
+    });
   }));
 }
