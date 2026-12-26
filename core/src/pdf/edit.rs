@@ -4058,6 +4058,7 @@ fn edit_on_doc(
                 line: geom.baseline,
                 delta: [overflow, 0.0],
                 tol: (0.5 * height).max(0.5),
+                origin: MoveOrigin::Page,
             });
         }
         if pushed == 0 && geom.bounded {
@@ -4597,6 +4598,8 @@ struct Move {
     start: usize,
     end: usize,
     delta: [f32; 2],
+    /// Who asked for this move, so the check can tell the page's own reasons from his.
+    origin: MoveOrigin,
     /// Baseline of the block the operator positions, in page space, as it was
     /// before the rewrite. This is how a move is matched to its expectation.
     line: f32,
@@ -4614,6 +4617,21 @@ struct ExpectedMove {
     delta: [f32; 2],
     /// How far a block's baseline may sit from `line` and still be the same line.
     tol: f32,
+    /// Who asked for the move. A move the engine worked out from the page (a gap
+    /// closing, a line pushed by an overflow) can only be checked against the page's
+    /// own answer; a move the user asked for carries his delta. Keeping the two apart
+    /// is what stops a nudge from being accepted as if the page had asked for it, and
+    /// an invented move from hiding behind a user's.
+    origin: MoveOrigin,
+}
+
+/// Who asked for a move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveOrigin {
+    /// The page itself: a gap closing, or text pushed by a wider replacement.
+    Page,
+    /// The user, by hand: a nudge of the selection he made.
+    User,
 }
 
 /// How far a recorded move may sit from the page's own expectation. Both are page
@@ -5164,6 +5182,156 @@ pub fn wrap_run_into_lines_from(
     Ok(LineWrapOutcome { bytes, report, added })
 }
 
+/// What a nudge moved.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NudgeReport {
+    /// Page that was changed.
+    pub page_index: usize,
+    /// Text blocks that moved.
+    pub blocks: usize,
+    /// Runs of text inside them, so the caller can say how much went with the move.
+    pub runs: usize,
+    /// How far they moved, in page points. Positive y is up the page.
+    pub dx: f32,
+    pub dy: f32,
+    /// Where the selection was before it moved.
+    pub rect: [f32; 4],
+}
+
+/// Moves the text the ranges name, and nothing else, by `(dx, dy)` page points.
+///
+/// The unit that moves is the text block: one drawn object, which may hold several
+/// runs - a bold term inside a sentence is the same block as the words around it. The
+/// report says how many blocks and runs went, so the caller can tell him what the
+/// selection picked up before he commits to it.
+///
+/// The move is the user's own, so it is also the expectation the conservation check
+/// is given: the page did not ask for this move, he did, and the check still proves
+/// the file carries exactly that delta and nothing else.
+///
+/// # Errors
+///
+/// Returns [`EditError::PageOutOfRange`] for a bad page index, [`EditError::Refused`]
+/// when the text cannot be located or a block has no positioning operator to rewrite,
+/// and [`EditError::Pdf`] / [`EditError::Pdfium`] when the document cannot be read.
+pub fn nudge_text(
+    document: &PdfDocument<'_>,
+    pdf_path: &Path,
+    page_index: usize,
+    targets: &[RunTarget],
+    dx: f32,
+    dy: f32,
+) -> Result<(Vec<u8>, NudgeReport), EditError> {
+    if !dx.is_finite() || !dy.is_finite() {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::AlignmentFailed,
+            "that move is not a number",
+        )));
+    }
+    if targets.is_empty() {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::EmptyText,
+            "nothing is selected to move",
+        )));
+    }
+    if dx.abs() < 0.005 && dy.abs() < 0.005 {
+        let bytes = std::fs::read(pdf_path).map_err(|e| EditError::Pdf(e.to_string()))?;
+        return Ok((
+            bytes,
+            NudgeReport { page_index, blocks: 0, runs: 0, dx, dy, rect: [0.0; 4] },
+        ));
+    }
+    let pages = document.pages();
+    if page_index >= usize::from(pages.len()) {
+        return Err(EditError::PageOutOfRange(page_index));
+    }
+    let page = pages
+        .get(page_index as u16)
+        .map_err(|e| EditError::Pdfium(e.to_string()))?;
+    let pm = collect_chars(&page)?;
+    let mut doc = Document::load(pdf_path).map_err(|e| EditError::Pdf(e.to_string()))?;
+    let page_id = page_object_id(&doc, page_index)?;
+    let content = doc.get_page_content(page_id);
+    let blocks = parse_blocks(&content);
+
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    let mut moves: Vec<Move> = Vec::new();
+    let mut expected: Vec<ExpectedMove> = Vec::new();
+    let mut taken: Vec<usize> = Vec::new();
+    let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut runs = 0usize;
+    for target in targets {
+        if target.page_index != page_index {
+            return Err(EditError::Refused(Refusal::new(
+                RefusalKind::UnsupportedLayout,
+                "the ranges span more than one page",
+            )));
+        }
+        if target.start >= pm.chars.len() || target.end > pm.chars.len() {
+            return Err(EditError::Refused(Refusal::new(
+                RefusalKind::AlignmentFailed,
+                "the selection is not on the page any more, so nothing was moved",
+            )));
+        }
+        let geom = run_geometry(&pm, target.start, target.end);
+        rect = [
+            rect[0].min(geom.x0),
+            rect[1].min(geom.y0),
+            rect[2].max(geom.x1),
+            rect[3].max(geom.y1),
+        ];
+        /* Every block drawn on the selection's line and across its width moves: a
+           line can be several blocks, one per run, and moving half of them would
+           leave the line broken. */
+        for (index, block) in blocks.iter().enumerate() {
+            if taken.contains(&index) || block.segments.is_empty() {
+                continue;
+            }
+            let mut top = f32::MIN;
+            let mut left = f32::MAX;
+            for segment in &block.segments {
+                let (x, baseline) = segment.device_at(0.0);
+                top = top.max(baseline);
+                left = left.min(x);
+            }
+            let on_line = (top - geom.baseline).abs() <= 1.5;
+            let overlaps = left <= geom.x1 + 0.5 && left >= geom.x0 - 400.0;
+            if !on_line || !overlaps {
+                continue;
+            }
+            let Some((start, end, text, delta)) = shift_block_ops_xy(&content, block, dx, dy) else {
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::UnsupportedLayout,
+                    "this text has no place of its own to move from, so it cannot be nudged",
+                )));
+            };
+            replacements.push((start, end, text));
+            moves.push(Move { start, end, delta, line: top, origin: MoveOrigin::User });
+            expected.push(ExpectedMove { line: top, delta: [dx, dy], tol: 0.5, origin: MoveOrigin::User });
+            runs += block.segments.len();
+            taken.push(index);
+        }
+    }
+    if replacements.is_empty() {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::AlignmentFailed,
+            "the selection could not be found on the page, so nothing was moved",
+        )));
+    }
+    let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected, 0)?;
+    Ok((
+        bytes,
+        NudgeReport {
+            page_index,
+            blocks: taken.len(),
+            runs,
+            dx,
+            dy,
+            rect: [rect[0], rect[1], rect[2], rect[3]],
+        },
+    ))
+}
+
 /// How a delete treats the space the text leaves behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -5701,10 +5869,10 @@ fn shift_below(
         }
         if let Some((start, end, text, delta)) = shift_block_ops(content, block, dy) {
             replacements.push((start, end, text));
-            moves.push(Move { start, end, delta, line: highest });
+            moves.push(Move { start, end, delta, line: highest, origin: MoveOrigin::Page });
             /* The page's own answer: this block sits below that many deleted lines,
                so it comes up by their step, measured before anything was written. */
-            expected.push(ExpectedMove { line: highest, delta: [0.0, dy], tol: 0.5 });
+            expected.push(ExpectedMove { line: highest, delta: [0.0, dy], tol: 0.5, origin: MoveOrigin::Page });
             moved += 1;
             largest = largest.max(dy);
             for segment in &block.segments {
@@ -5751,7 +5919,7 @@ fn push_line_tail(
         }
         if let Some((start, end, text, delta)) = shift_block_ops_xy(content, block, overflow, 0.0) {
             replacements.push((start, end, text));
-            moves.push(Move { start, end, delta, line: by });
+            moves.push(Move { start, end, delta, line: by, origin: MoveOrigin::Page });
             moved += 1;
         }
     }
