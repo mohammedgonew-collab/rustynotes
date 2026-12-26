@@ -191,3 +191,69 @@ fn the_lines_below_come_up_by_one_line() {
         "the second line below moved {second_by:.2} instead of {pitch:.2}"
     );
 }
+
+#[test]
+fn a_bar_below_the_deleted_line_stops_the_gap_closing() {
+    /* A panel drawn around the paragraph under the deleted line, the way his handouts
+       draw every box. Nothing is painted in the space the line itself leaves, but the
+       text below would come up beside the panel instead of inside it, so the close is
+       refused and the space is left empty. */
+    let (moved, reason) = close("gap-below", Paint::Over(60.0, 628.0, 420.0, 44.0));
+    assert_eq!(
+        moved, 0,
+        "the text below was moved across a bar drawn under the line: {reason:?}"
+    );
+    assert!(reason.is_some(), "the refusal did not say why");
+}
+
+#[test]
+fn a_refused_close_leaves_the_text_below_where_it_was() {
+    let path = page_on_disk("gap-below-still", page(Paint::Over(60.0, 628.0, 420.0, 44.0)));
+    let before = Page::read(&path);
+    let (start, end) = before.range(LINE1);
+    let third_before = common::baseline_of(&before.boxes(LINE3));
+    let document = OpenDocument::open(&path).expect("open the page");
+    let (bytes, reports) = edit::delete_ranges_mode(
+        document.pdfium_document(),
+        &path,
+        0,
+        &[RunTarget { page_index: 0, start, end }],
+        DeleteMode::CloseGap,
+    )
+    .expect("the delete ran");
+    drop(document);
+    std::fs::write(&path, &bytes).expect("save the rewrite");
+    let after = Page::read(&path);
+    let third_after = common::baseline_of(&after.boxes(LINE3));
+    println!("third line before {third_before:.2} after {third_after:.2}");
+    assert!(
+        (third_after - third_before).abs() < 0.5,
+        "the text below moved by {:.2} on a close that was refused",
+        third_after - third_before
+    );
+    assert!(
+        !after.text().contains(LINE1),
+        "the deleted line is still on the page: {:?}",
+        after.text()
+    );
+    assert_eq!(reports[0].shift, 0.0, "a refused close still reported a shift");
+}
+
+#[test]
+fn the_refusal_says_in_words_what_stopped_it() {
+    let (_, reason) = close("gap-below-words", Paint::Over(60.0, 628.0, 420.0, 44.0));
+    let reason = reason.expect("the close was refused without a reason");
+    println!("reason: {reason}");
+    assert!(
+        reason.contains("drawn on the page"),
+        "the reason does not say what was in the way: {reason}"
+    );
+    assert!(
+        reason.contains("left empty"),
+        "the reason does not say what happened to the space: {reason}"
+    );
+    assert!(
+        !reason.contains('[') && !reason.contains('_') && !reason.to_lowercase().contains("error"),
+        "the reason reads like a code, not a sentence: {reason}"
+    );
+}

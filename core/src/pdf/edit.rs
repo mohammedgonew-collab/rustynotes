@@ -5364,25 +5364,41 @@ pub fn delete_ranges_mode(
     if mode == DeleteMode::CloseGap && !bands.is_empty() {
         let band_bottom = bands.iter().map(|b| b.0).fold(f32::MAX, f32::min);
         let band_top = bands.iter().map(|b| b.1).fold(f32::MIN, f32::max);
-        if painted_in(&content, band_bottom, band_top) {
+        /* A gap-close moves every block below the line up by one line, so the text
+           travels through the whole column under the deleted line. Anything drawn in
+           that column - the box a paragraph sits in, a bar, a highlight band, a picture
+           - stays where it is, and the text comes up beside the wrong line: out of its
+           box, over a border. A footer under the last line of text is not in the column,
+           and the background a slide is drawn on sits under the text, which is why
+           those pages still close. */
+        let mut trial_replacements: Vec<(usize, usize, String)> = Vec::new();
+        let mut trial_moves: Vec<Move> = Vec::new();
+        let mut trial_expected: Vec<ExpectedMove> = Vec::new();
+        let (shift, moved, column_low) = shift_below(
+            &pm,
+            &blocks,
+            &content,
+            &bands,
+            &mut trial_replacements,
+            &mut trial_moves,
+            &mut trial_expected,
+        );
+        let column_low = column_low.map_or(band_bottom, |low| low.min(band_bottom));
+        let blocked = painted_in(&content, band_bottom, band_top)
+            || (moved > 0 && painted_in(&content, column_low, band_bottom));
+        if blocked {
             // Moving the text would put it over a drawn bar, box or rule that stays put,
             // so the text is removed and the space is left empty instead.
             for report in &mut reports {
                 report.reason = Some(
-                    "the gap could not be closed because something drawn on the page sits below the line; the text was removed and the space left empty"
+                    "the gap could not be closed because something drawn on the page sits below this line; the words were removed and the space left empty, so nothing moved onto the drawing"
                         .to_string(),
                 );
             }
         } else {
-            let (shift, moved) = shift_below(
-                &pm,
-                &blocks,
-                &content,
-                &bands,
-                &mut replacements,
-                &mut moves,
-                &mut expected,
-            );
+            replacements.append(&mut trial_replacements);
+            moves.append(&mut trial_moves);
+            expected.append(&mut trial_expected);
             for report in &mut reports {
                 report.shift = shift;
                 report.lines_shifted = moved;
@@ -5565,7 +5581,9 @@ fn line_pitch(pm: &PdfiumChars, baseline: f32, size: f32) -> f32 {
 /// Moves every text block that sits entirely below the removed text up by `shift`.
 ///
 /// The block's own positioning operator is rewritten, so the lines really move: the
-/// glyphs stay the same and only their place on the page changes.
+/// glyphs stay the same and only their place on the page changes. Returns the shift
+/// applied, how many blocks moved, and the lowest point the moved text will occupy,
+/// which is the bottom of the column the caller has to check for paint in the way.
 fn shift_below(
     pm: &PdfiumChars,
     blocks: &[Block],
@@ -5574,7 +5592,7 @@ fn shift_below(
     replacements: &mut Vec<(usize, usize, String)>,
     moves: &mut Vec<Move>,
     expected: &mut Vec<ExpectedMove>,
-) -> (f32, usize) {
+) -> (f32, usize, Option<f32>) {
     // One entry per deleted line, top of the page first: where that line sat, and
     // how far the next line down has to come up to close it.
     let mut lines: Vec<(f32, f32, f32)> = Vec::new();
@@ -5595,11 +5613,14 @@ fn shift_below(
         }
     }
     if lines.is_empty() {
-        return (0.0, 0);
+        return (0.0, 0, None);
     }
     let total: f32 = lines.iter().map(|l| l.1).sum();
     let mut moved = 0usize;
     let mut largest = 0.0f32;
+    /* The lowest point the moved text will occupy: the bottom of the column the text
+       travels through, which is what the caller checks for paint in the way. */
+    let mut lowest: Option<f32> = None;
     for block in blocks {
         if block.segments.is_empty() {
             continue;
@@ -5628,9 +5649,18 @@ fn shift_below(
             expected.push(ExpectedMove { line: highest, delta: [0.0, dy], tol: 0.5 });
             moved += 1;
             largest = largest.max(dy);
+            /* Descenders reach below the baseline, so the column's own bottom is the
+               lowest baseline minus its face size: paint there is paint the text is
+               being moved across. */
+            let bottom = block
+                .segments
+                .iter()
+                .map(|segment| segment.device_at(0.0).1 - segment.size)
+                .fold(f32::MAX, f32::min);
+            lowest = Some(lowest.map_or(bottom, |low: f32| low.min(bottom)));
         }
     }
-    (largest, moved)
+    (largest, moved, lowest)
 }
 
 /// Moves every text block that starts on the edited run's line, at or after the
