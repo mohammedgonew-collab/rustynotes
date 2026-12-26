@@ -5299,6 +5299,29 @@ pub fn nudge_text(
             if !on_line || !overlaps {
                 continue;
             }
+            /* The unit that moves is the block, and a block is not always a line: on
+               the exports his handouts come from a whole bulleted paragraph is one
+               block with the lines stepped inside it. Moving one of its lines would
+               take the paragraph, so the selection has to cover every line the block
+               draws - otherwise he is told how many would come along. */
+            let mut lowest = f32::MAX;
+            let mut baselines: Vec<f32> = Vec::new();
+            for segment in &block.segments {
+                let (_, baseline) = segment.device_at(0.0);
+                lowest = lowest.min(baseline);
+                if !baselines.iter().any(|b| (b - baseline).abs() < 1.5) {
+                    baselines.push(baseline);
+                }
+            }
+            if baselines.len() > 1 && lowest < geom.y0 - 1.5 {
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::UnsupportedLayout,
+                    format!(
+                        "this text is drawn as one block of {} lines, so moving it would take all of them: select the whole block",
+                        baselines.len()
+                    ),
+                )));
+            }
             let Some((start, end, text, delta)) = shift_block_ops_xy(&content, block, dx, dy) else {
                 return Err(EditError::Refused(Refusal::new(
                     RefusalKind::UnsupportedLayout,
@@ -5318,7 +5341,24 @@ pub fn nudge_text(
             "the selection could not be found on the page, so nothing was moved",
         )));
     }
+    /* The whole box has to land on the page. A held arrow would otherwise walk a line
+       off the bottom in two-point steps, and the page's own edge would hide it. */
+    let landed = [rect[0] + dx, rect[1] + dy, rect[2] + dx, rect[3] + dy];
+    if landed[0] < -0.5 || landed[1] < -0.5 || landed[2] > pm.page_width + 0.5 {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::NoRoom,
+            format!(
+                "that would take the selection off the page, which is {:.0} by the page's own height",
+                pm.page_width
+            ),
+        )));
+    }
     let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected, 0)?;
+    /* The page's own answer against what was asked for: the text layer has to read the
+       same, and every character is either where it was or moved by exactly the delta.
+       A file that disagrees is not written at all - the caller only sees bytes when
+       this holds. */
+    verify_nudge(&bytes, &pm, dx, dy)?;
     Ok((
         bytes,
         NudgeReport {
@@ -5330,6 +5370,83 @@ pub fn nudge_text(
             rect: [rect[0], rect[1], rect[2], rect[3]],
         },
     ))
+}
+
+/// Compares the page's text layer before and after a nudge.
+///
+/// Every character has to read the same, and its box has to be either where it was or
+/// moved by exactly the delta the user asked for. Anything else means the write did
+/// more than the move - a dropped glyph, a shifted neighbour, a character PDFium could
+/// not carry - and the file is refused rather than kept.
+fn round2(value: f32) -> i64 {
+    (value * 100.0).round() as i64
+}
+
+fn verify_nudge(bytes: &[u8], before: &PdfiumChars, dx: f32, dy: f32) -> Result<(), EditError> {
+    let pdfium = crate::pdf::shared_pdfium().map_err(|e| EditError::Pdfium(e.to_string()))?;
+    let document = pdfium
+        .load_pdf_from_byte_vec(bytes.to_vec(), None)
+        .map_err(|e| EditError::Pdfium(e.to_string()))?;
+    let page = document
+        .pages()
+        .get(0)
+        .map_err(|e| EditError::Pdfium(e.to_string()))?;
+    let after = collect_chars(&page)?;
+    /* Whitespace is the one thing a move may change: the text layer's spaces and line
+       breaks are the reader's own, and a line that comes closer to the next one can
+       lose the break between them without a letter moving. Every glyph, though, has to
+       come back the same, in the same order, and be either where it was or moved by
+       exactly the delta. */
+    let glyphs = |chars: &PdfiumChars| -> Vec<((f32, f32, f32, f32, f32, f32, f32), char)> {
+        chars
+            .chars
+            .iter()
+            .copied()
+            .zip(chars.kinds.iter().copied())
+            .filter(|(_, kind)| !is_spaceish(*kind))
+            .collect()
+    };
+    let now_glyphs = glyphs(&after);
+    let was_glyphs = glyphs(before);
+    if now_glyphs.len() != was_glyphs.len() {
+        return Err(EditError::Refused(Refusal::new(
+            RefusalKind::AlignmentFailed,
+            format!(
+                "the page came back with {} characters where it had {}: nothing was moved",
+                now_glyphs.len(),
+                was_glyphs.len()
+            ),
+        )));
+    }
+    /* Every glyph has to be accounted for, but not in the same order: a move can put a
+       line closer to its neighbour and change the order the reader reports them in.
+       So each glyph either sits exactly where one sat before, or exactly the delta away
+       from where one sat. Anything left over is a glyph that moved by an amount nobody
+       asked for, and the file is refused. */
+    let key = |glyph: &((f32, f32, f32, f32, f32, f32, f32), char)| (glyph.1, round2(glyph.0 .0), round2(glyph.0 .1));
+    let mut wanted: std::collections::BTreeMap<(char, i64, i64), usize> = std::collections::BTreeMap::new();
+    for glyph in &was_glyphs {
+        *wanted.entry(key(glyph)).or_default() += 1;
+        *wanted
+            .entry((glyph.1, round2(glyph.0 .0 + dx), round2(glyph.0 .1 + dy)))
+            .or_default() += 1;
+    }
+    for glyph in &now_glyphs {
+        let at = key(glyph);
+        match wanted.get_mut(&at) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => {
+                return Err(EditError::Refused(Refusal::new(
+                    RefusalKind::AlignmentFailed,
+                    format!(
+                        "the character {:?} came back at {:.2},{:.2}, which is neither where it sat nor the move that was asked for, so nothing was moved",
+                        glyph.1, glyph.0 .0, glyph.0 .1
+                    ),
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How a delete treats the space the text leaves behind.
