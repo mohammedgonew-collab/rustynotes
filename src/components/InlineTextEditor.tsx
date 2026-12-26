@@ -17,18 +17,11 @@ export interface InlineTextEditorProps {
   /** True when the box has several lines, so Enter types and Ctrl+Enter saves. */
   multiline: boolean;
   /**
-   * The page's own colour behind the box, sampled from the page image, or null when
-   * nothing on that page names a colour. Null still draws the patch, in the theme's
-   * paper white: a patch of the wrong colour is a rectangle he can see past, and no
-   * patch at all is the line drawn twice on its own baseline, which is the fault the
-   * editor exists to avoid.
-   */
-  patchColour: string | null;
-  /**
    * False when the caller is painting the page itself behind the box - the strip drawn
    * from a scratch copy with the line's characters cut out. The span then paints
    * nothing at all: its default paper colour would sit on top of that strip and cover
-   * the very paper it was drawn to show.
+   * the very paper it was drawn to show. It is only ever shown when there is no strip,
+   * which the caller waits for before it opens the box.
    */
   patchVisible?: boolean;
   /** Where the caret starts inside the text, in characters. */
@@ -71,7 +64,6 @@ export function InlineTextEditor({
   fontWeight,
   fontStyle,
   multiline,
-  patchColour,
   patchVisible = true,
   caret,
   focusKey,
@@ -120,11 +112,7 @@ export function InlineTextEditor({
       }}
     >
       {patchVisible ? (
-        <span
-          className="inline-edit__patch"
-          aria-hidden="true"
-          style={patchColour ? { background: patchColour } : undefined}
-        />
+        <span className="inline-edit__patch" aria-hidden="true" />
       ) : null}
       <textarea
         ref={inputRef}

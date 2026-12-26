@@ -22,7 +22,6 @@ import type { View } from '../geometry';
 import type { PageData } from '../pageData';
 import { selectionBands, wordIndexAt } from '../selection';
 import { InlineTextEditor } from './InlineTextEditor';
-import { paperAround } from '../paper';
 import type { TextSelection } from '../selection';
 import { pageHeight } from '../pageData';
 
@@ -175,47 +174,13 @@ export function PageView({
      never painted blank: while bytes are on their way the old picture (or the
      veil) stays, and the new one appears already decoded. */
   const [shown, setShown] = useState<string | null>(null);
-  /* The editor covers the glyphs it replaces with paper taken from the page itself.
-     A fixed paper colour is wrong on every page that is not white, and a patch that
-     spills past the box covers the neighbour he is not editing. */
-  const pageImageRef = useRef<HTMLImageElement | null>(null);
-  const [patchColour, setPatchColour] = useState<string | null>(null);
-  const editRect = edit && edit.page === pageIndex ? edit.rect : null;
-  useEffect(() => {
-    setPatchColour(null);
-    if (!editRect) return;
-    const image = pageImageRef.current;
-    if (!image || !image.complete || image.naturalWidth === 0 || image.clientWidth === 0) return;
-    const screen = bboxToScreen(editRect, view);
-    /* The image is the page rendered at its own size; the box is in CSS pixels. */
-    const ratio = image.naturalWidth / image.clientWidth;
-    const pad = 8;
-    const x0 = Math.max(0, Math.floor(screen.left * ratio) - pad);
-    const y0 = Math.max(0, Math.floor(screen.top * ratio) - pad);
-    const x1 = Math.min(image.naturalWidth, Math.ceil((screen.left + screen.width) * ratio) + pad);
-    const y1 = Math.min(image.naturalHeight, Math.ceil((screen.top + screen.height) * ratio) + pad);
-    if (x1 <= x0 || y1 <= y0) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = x1 - x0;
-    canvas.height = y1 - y0;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) return;
-    try {
-      context.drawImage(image, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
-      const pixels = context.getImageData(0, 0, x1 - x0, y1 - y0);
-      const box = {
-        x0: Math.floor(screen.left * ratio) - x0,
-        y0: Math.floor(screen.top * ratio) - y0,
-        x1: Math.ceil((screen.left + screen.width) * ratio) - x0,
-        y1: Math.ceil((screen.top + screen.height) * ratio) - y0,
-      };
-      setPatchColour(paperAround(pixels.data, pixels.width, pixels.height, box));
-    } catch {
-      /* A page image that cannot be read back leaves no patch, which is the safe
-         answer: the old glyphs show through for the few seconds the editor is open. */
-      setPatchColour(null);
-    }
-  }, [editRect, view, shown]);
+  /* The editor waits for the strip that covers the glyphs it replaces. It used to paint
+     a patch of paper sampled from the page image instead, and the sample always failed:
+     the image comes from another origin, so reading its pixels back throws. The strip is
+     the page itself drawn again with the line cut out, which is right on paper of any
+     colour, so there is nothing left to sample - but it has to be up before the box
+     appears, or the box sits on top of the old glyphs for as long as it takes to load
+     and the line is drawn twice. */
   const url = data?.url ?? null;
   useEffect(() => {
     if (!url) {
@@ -296,7 +261,6 @@ export function PageView({
 
       {shown ? (
         <img
-          ref={pageImageRef}
           className="page__img"
           src={shown}
           alt=""
@@ -507,7 +471,6 @@ export function PageView({
 
       {edit && edit.page === pageIndex && (
         <InlineTextEditor
-          patchColour={patchColour}
           /* The strip covers the glyphs with the page's own paper; the span must not
              paint its default white over it. */
           patchVisible={!edit.patchUrl}
