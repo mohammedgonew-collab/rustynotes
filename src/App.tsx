@@ -4803,6 +4803,17 @@ const friendlyFontName = (base: string): string => {
     zoomBy,
   ]);
 
+  /* Test-only mirror of the selection and the mode, read by the browser harness
+     when it sets globalThis.__nudgeProbe before the app loads. */
+  useEffect(() => {
+    if (!(globalThis as { __nudgeProbe?: boolean }).__nudgeProbe) return;
+    (globalThis as { __nudgeLive?: unknown }).__nudgeLive = {
+      mode,
+      selection: textSel,
+      editing: Boolean(textEdit),
+    };
+  }, [mode, textSel, textEdit]);
+
   /* --------------------------------------------------------------- keyboard */
 
   useEffect(() => {
@@ -4813,6 +4824,22 @@ const friendlyFontName = (base: string): string => {
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable);
+      /* Test-only: the harness sets globalThis.__nudgeProbe before the app loads, and
+         reads back what the arrow gate saw. Off unless that flag is set. */
+      if ((globalThis as { __nudgeProbe?: boolean }).__nudgeProbe) {
+        ((globalThis as { __nudgeKeys?: unknown[] }).__nudgeKeys ??= []).push({
+          key: event.key,
+          typing,
+          target: target?.tagName ?? null,
+          hasDoc: Boolean(doc),
+          hasSelection: Boolean(textSel),
+          editing: Boolean(textEdit),
+          hasLastNudge: Boolean(lastNudge.current),
+          ctrl: event.ctrlKey,
+          shift: event.shiftKey,
+          mode,
+        });
+      }
 
       if (event.key === 'Escape') {
         if (paletteOpen) {
@@ -4887,7 +4914,10 @@ const friendlyFontName = (base: string): string => {
         !typing &&
         !settingsOpen &&
         doc &&
-        view === 'document'
+        view === 'document' &&
+        /* A nudge in flight owns Ctrl+Z: this block used to take it first, so the
+           nudge's own undo below could never run. */
+        !lastNudge.current
       ) {
         const chord = event.key.toLowerCase();
         if (chord === 'z' || chord === 'y') {
@@ -5150,6 +5180,11 @@ const friendlyFontName = (base: string): string => {
     versionsOpen,
     editor,
     exportOpen,
+    /* textSel and textEdit belong here: the arrow branch reads them, and a
+       listener bound before the drag was made kept the empty selection it was
+       bound with, so the press did nothing. */
+    textSel,
+    textEdit,
     selection,
     goToPage,
     page,

@@ -1816,6 +1816,10 @@ export function createMockApi() {
       return box;
     },
     async boxesForPage(page: number) {
+      /* A box the harness drew, the same way it supplies characters: what the
+         selection path sees is what it put there. */
+      const fixture = (globalThis as unknown as { __fixtureBoxes?: TextBox[] }).__fixtureBoxes;
+      if (fixture) return fixture.filter((box) => box.page_index === page);
       return boxes.filter((box) => box.page_index === page);
     },
     async updateBox(id: number, bbox: BBox | null, text: string | null, _now: number) {
