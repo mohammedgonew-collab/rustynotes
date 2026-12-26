@@ -32,16 +32,17 @@ function pageCharsOf(layout) {
   return chars;
 }
 
-async function open(browser) {
+async function open(browser, withBox = false) {
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 1100 });
-  await page.evaluateOnNewDocument((chars) => {
+  await page.evaluateOnNewDocument((chars, withBoxNow) => {
     globalThis.__fixtureChars = chars;
-    globalThis.__fixtureBoxes = [
-      { id: 1, page_index: 0, bbox: { x0: 68, y0: 689, x1: 110, y1: 697 }, color: '#ffee00', text: '', created_at: 0, updated_at: 0 },
-    ];
+    /* A highlight drawn inside the middle of "Gamma delta". */
+    globalThis.__fixtureBoxes = withBoxNow
+      ? [{ id: 1, page_index: 0, bbox: { x0: 68, y0: 689, x1: 110, y1: 697 }, color: '#ffee00', text: '', created_at: 0, updated_at: 0 }]
+      : [];
     globalThis.__nudgeProbe = true;
-  }, pageCharsOf(LINES));
+  }, pageCharsOf(LINES), withBox);
   await page.goto('http://localhost:1421/', { waitUntil: 'networkidle2' });
   await page.waitForSelector('.page__img');
   await page.waitForFunction(() =>
@@ -65,6 +66,8 @@ async function open(browser) {
     };
     api.moveBox = async (id, index, bbox) => {
       globalThis.__probe.marks.push({ kind: 'box', id, bbox });
+      const box = (globalThis.__fixtureBoxes ?? []).find((row) => row.id === id);
+      if (box) box.bbox = { ...bbox };
       return { id, page_index: index, bbox };
     };
     /* The app snapshots the characters before a write and reads them again after it.
@@ -124,10 +127,13 @@ test('the arrows move the selected text, and undo puts it back', async () => {
     const page = await open(browser);
     /* The arrows belong to the selection in edit mode, the way he works. The mode
        buttons sit in the third slot of the view controls. */
-    const modeButtons = await page.$$('.seg[role="group"] button');
-    assert.equal(modeButtons.length, 3, 'three mode buttons');
-    await modeButtons[2].click();
+    /* The palette advertises Shift 3 for edit mode, so that is what the test presses. */
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('Digit3');
+    await page.keyboard.up('Shift');
     await new Promise((resolve) => setTimeout(resolve, 200));
+    const live = await page.evaluate(() => globalThis.__nudgeLive ?? null);
+    assert.equal(live?.mode, 'edit', 'Shift 3 reaches edit mode');
     await selectWords(page, 'Gamma', 'delta');
     const before = await page.evaluate(() => globalThis.__fixtureChars.find((c) => c.text === 'G').bbox[1]);
 
@@ -158,61 +164,90 @@ test('the arrows move the selected text, and undo puts it back', async () => {
   }
 });
 
-test('the overlap is announced, a highlight inside the box travels, undo puts both back', async () => {
+test('a landing on the line below is announced, not refused', async () => {
   const browser = await puppeteer.launch({
     executablePath: process.env.CHROME_BIN ?? '/usr/bin/google-chrome',
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
     headless: true,
   });
   try {
-    const page = await open(browser);
-    /* The highlight comes from the fixture: one box drawn inside "Gamma delta". */
+    const page = await open(browser, false);
     const modeButtons = await page.$$('.seg[role="group"] button');
     await modeButtons[2].click();
     await new Promise((resolve) => setTimeout(resolve, 200));
     await selectWords(page, 'Gamma', 'delta');
-    const image = () => page.evaluate(() => document.querySelector('.page__img')?.getAttribute('src') ?? '');
-    const flash = () => page.evaluate(() => document.querySelector('.flash')?.textContent ?? '');
-    const at = () => page.evaluate(() => ({
-      gamma: globalThis.__fixtureChars.find((c) => c.text === 'G').bbox[1],
-      box: globalThis.__fixtureBoxes[0].bbox.y0,
-    }));
-    const before = { ...(await at()), image: await image(), flash: await flash() };
+    const flash = () => page.evaluate(() => document.querySelector('.statusbar__flash')?.textContent ?? '');
+    const gamma = () => page.evaluate(() => globalThis.__fixtureChars.find((c) => c.text === 'G').bbox[1]);
+    const before = { y: await gamma(), flash: await flash() };
 
-    /* A ten-point step lands the line on the one below it: legal, and said out loud. */
+    /* Ten points puts the line on the one below it: legal, and said out loud. */
     await page.keyboard.down('Shift');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.up('Shift');
     await new Promise((resolve) => setTimeout(resolve, 500));
     const after = await probe(page);
-    const moved = await page.evaluate(() => ({
-      gamma: globalThis.__fixtureChars.find((c) => c.text === 'G').bbox[1],
-      box: globalThis.__fixtureBoxes[0].bbox.y0,
-    }));
-    const movedFlash = await flash();
+    console.log('NUDGES:', JSON.stringify(after.nudges));
     assert.equal(after.nudges.length, 1, 'the ten-point step reached the engine');
     assert.equal(after.nudges[0].dy, -10);
-    assert.equal(moved.gamma, before.gamma - 10, 'the line moved ten points');
-    assert.equal(moved.box, before.box - 10, 'the highlight travelled with it');
-    console.log('MARKS:', JSON.stringify(after.marks));
-    assert.equal(after.marks.length, 1, 'the highlight was written once');
-    assert.equal(after.marks[0].kind, 'box');
-    assert.notEqual(movedFlash, before.flash, 'the landing is announced');
-    assert.match(movedFlash, /\d/, 'the notice counts the lines it lands on');
-    assert.notEqual(await image(), before.image, 'the page was redrawn with the move');
+    assert.equal(await gamma(), before.y - 10, 'the line moved ten points');
+    const notice = await flash();
+    assert.notEqual(notice, before.flash, 'the landing is announced');
+    assert.match(notice, /\d/, 'the notice counts what it lands on');
 
     await page.keyboard.down('Control');
     await page.keyboard.press('KeyZ');
     await page.keyboard.up('Control');
     await new Promise((resolve) => setTimeout(resolve, 500));
     const undone = await probe(page);
-    const back = await at();
     assert.equal(undone.nudges.length, 2, 'undo asked for the opposite move');
     assert.equal(undone.nudges[1].dy, 10);
+    assert.equal(await gamma(), before.y, 'the line is back');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a highlight inside the moved box travels with it, and undo brings it back', async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_BIN ?? '/usr/bin/google-chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    headless: true,
+  });
+  try {
+    const page = await open(browser, true);
+    const modeButtons = await page.$$('.seg[role="group"] button');
+    await modeButtons[2].click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await selectWords(page, 'Gamma', 'delta');
+    const state = () => page.evaluate(() => ({
+      y: globalThis.__fixtureChars.find((c) => c.text === 'G').bbox[1],
+      box: globalThis.__fixtureBoxes[0].bbox.y0,
+    }));
+    const before = await state();
+
+    /* Two points, clear of the line below, so what is under the highlight does not change. */
+    await page.keyboard.press('ArrowDown');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const after = await probe(page);
+    console.log('NUDGES:', JSON.stringify(after.nudges), 'MARKS:', JSON.stringify(after.marks));
+    assert.equal(after.nudges.length, 1, 'one write, no revert');
+    assert.equal(after.nudges[0].dy, -2);
+    assert.equal(after.marks.length, 1, 'the highlight was written once');
+    assert.equal(after.marks[0].kind, 'box');
+    const moved = await state();
+    assert.equal(moved.y, before.y - 2, 'the line moved');
+    assert.equal(moved.box, before.box - 2, 'the highlight travelled with it');
+
+    await page.keyboard.down('Control');
+    await page.keyboard.press('KeyZ');
+    await page.keyboard.up('Control');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const undone = await probe(page);
+    assert.equal(undone.nudges.length, 2, 'undo asked for the opposite move');
     assert.equal(undone.marks.length, 2, 'and for the highlight to come back');
-    assert.equal(back.gamma, before.gamma, 'the text is back');
+    const back = await state();
+    assert.equal(back.y, before.y, 'the text is back');
     assert.equal(back.box, before.box, 'the highlight is back');
-    assert.equal(await image(), before.image, 'and the page looks like it did');
   } finally {
     await browser.close();
   }

@@ -4203,6 +4203,16 @@ const friendlyFontName = (base: string): string => {
           const wrong = moved.find((mark) => {
             const was = before.get(mark.id) ?? '';
             const now = charactersUnder(fresh, movedBox(mark.bbox, dx, dy));
+            if ((globalThis as { __nudgeProbe?: boolean }).__nudgeProbe) {
+              ((globalThis as { __nudgeMarks?: unknown[] }).__nudgeMarks ??= []).push({
+                id: mark.id,
+                kind: mark.kind,
+                bbox: mark.bbox,
+                was,
+                now,
+                same: was === now,
+              });
+            }
             return was !== '' && now !== was;
           });
           if (wrong) {
@@ -5042,9 +5052,17 @@ const friendlyFontName = (base: string): string => {
       }
 
       const key = event.key.toLowerCase();
-      if (key === '1' || key === '2' || key === '3') {
+      /* Shift+3 sends "#" on most layouts, so the mode digits are read from the
+         physical key too: the palette advertises Shift 1/2/3, and a shortcut that
+         does nothing is worse than no shortcut. */
+      const digit = /^Digit[123]$/.test(event.code)
+        ? event.code.slice(5)
+        : key === '1' || key === '2' || key === '3'
+          ? key
+          : '';
+      if (digit) {
         event.preventDefault();
-        const slot = Number(key) - 1;
+        const slot = Number(digit) - 1;
         /* The digits belong to the pen slots now; the modes moved to Shift. */
         if (event.shiftKey) {
           setMode(slot === 0 ? 'read' : slot === 1 ? 'annotate' : 'edit');
