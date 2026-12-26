@@ -376,7 +376,8 @@ export interface UiStrings {
   deleteCovered: string;
   /** The words the engine actually removed, so a wrong span is visible at once. */
   deleteRemoved: (text: string) => string;
-  nudgeMoved: (blocks: number, points: number) => string;
+  nudgeMoved: (blocks: number, points: number, marks: number, staying: number) => string;
+  nudgeMarksDisagree: string;
   nudgeOverlap: (words: number) => string;
   nudgeNothing: string;
   editCovered: string;
@@ -1141,8 +1142,14 @@ const en: UiStrings = {
   deleteLeftGap: 'Deleted, and the gap is left in place',
   deleteCovered: 'The text was painted over rather than cut out, so the old words can still be copied',
   deleteRemoved: (text: string) => `Deleted: "${text}"`,
-  nudgeMoved: (blocks: number, points: number) =>
-    `Moved ${blocks === 1 ? 'one block' : `${blocks} blocks`} by ${points}pt`,
+  nudgeMoved: (blocks: number, points: number, marks: number, staying: number) => {
+    const moved = `Moved ${blocks === 1 ? 'one block' : `${blocks} blocks`} by ${points}pt`;
+    const withMarks = marks > 0 ? `, and ${marks === 1 ? 'one mark' : `${marks} marks`} with it` : '';
+    const left = staying > 0 ? `; ${staying === 1 ? 'one mark stays' : `${staying} marks stay`} where it is` : '';
+    return moved + withMarks + left;
+  },
+  nudgeMarksDisagree:
+    'A mark that moved no longer sits on the text it was drawn over, so the move was put back.',
   nudgeOverlap: (words: number) =>
     `This lands on ${words === 1 ? 'a line of text' : `${words} words`} already there, and the page's text order will break where they overlap. Move it again to separate them.`,
   nudgeNothing: 'Nothing to move: select the text first.',
@@ -1924,8 +1931,13 @@ const ar: UiStrings = {
   deleteLeftGap: 'اتمسح، والفراغ فضل مكانه',
   deleteCovered: 'النص اتغطى بدل ما يتقص، يعني الكلمات القديمة لسه ينفع تتنقل بالنسخ',
   deleteRemoved: (text: string) => `اتمسح: "${text}"`,
-  nudgeMoved: (blocks: number, points: number) =>
-    `اتحرك ${blocks === 1 ? 'بلوك واحد' : `${blocks} بلوكات`} بمقدار ${points} نقطة`,
+  nudgeMoved: (blocks: number, points: number, marks: number, staying: number) => {
+    const moved = `اتحرك ${blocks === 1 ? 'بلوك واحد' : `${blocks} بلوكات`} بمقدار ${points} نقطة`;
+    const withMarks = marks > 0 ? `، واتحرك معاه ${marks === 1 ? 'علامة واحدة' : `${marks} علامات`}` : '';
+    const left = staying > 0 ? `؛ و${staying === 1 ? 'علامة واحدة فضلت' : `${staying} علامات فضلت`} مكانها` : '';
+    return moved + withMarks + left;
+  },
+  nudgeMarksDisagree: 'العلامة اللي اتحركت مش فوق النص اللي كانت متعالية عليه، فالحركة اترجعت.',
   nudgeOverlap: (words: number) =>
     `ده بينزل على ${words === 1 ? 'سطر نص موجود' : `${words} كلمة موجودة`}، وترتيب النص في الصفحة هيبوظ عند التزاحم. حرّكه تاني عشان تفصلهم.`,
   nudgeNothing: 'مفيش حاجة تتحرك: حدد النص الأول.',

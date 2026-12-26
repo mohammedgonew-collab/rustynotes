@@ -85,6 +85,8 @@ import type { TextBand } from './selection';
 import { objectAt } from './geometry';
 import type { PageObject } from './bridge';
 import { applyCalls, boxRange, cssFont, emptyBoxRanges, lineModel, nudgeOverlap, pageColours, planBoxEdit, planSteps, rangesMatchPage, runSummary, sanitizeChars, textRuns } from './textstyle';
+import { charactersUnder, marksForNudge, movedBox } from './nudge';
+import type { Markish } from './nudge';
 import type { EditBand, TextRun } from './textstyle';
 import { createWriteQueue } from './textwrite';
 import type { WriteQueue, WriteRequest } from './textwrite';
@@ -915,9 +917,13 @@ export default function App() {
   /* The last nudge, so undo can put it back. A nudge is exact and reversible: the
      block moved by (dx, dy), so the same ranges moved by (-dx, -dy) are where it was.
      It is the most recent write on the page, so it is what undo takes first. */
-  const lastNudge = useRef<{ page: number; ranges: { start: number; end: number }[]; dx: number; dy: number } | null>(
-    null,
-  );
+  const lastNudge = useRef<{
+    page: number;
+    ranges: { start: number; end: number }[];
+    dx: number;
+    dy: number;
+    marks: Markish[];
+  } | null>(null);
 
   /* Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y all come through here. */
   const stepHistory = useCallback(
@@ -4151,14 +4157,75 @@ const friendlyFontName = (base: string): string => {
           { x0: picked[0]?.bbox[0] ?? 0, y0: picked[0]?.bbox[1] ?? 0, x1: picked[0]?.bbox[2] ?? 0, y1: picked[0]?.bbox[3] ?? 0 },
         );
         const hits = nudgeOverlap(words, rect, dx, dy);
+
+        /* The marks the move carries: a highlight or a picture entirely inside the box
+           travels with it, and one that only crosses it stays where it is. Ink has no
+           move of its own yet, so a stroke that would travel is reported as staying
+           rather than silently left behind. */
+        const data = pageCache[page];
+        const marks: Markish[] = [
+          ...(data?.boxes ?? []).map((row) => ({ id: row.id, kind: 'box' as const, bbox: row.bbox })),
+          ...(data?.images ?? []).map((row) => ({ id: row.id, kind: 'image' as const, bbox: row.bbox })),
+        ];
+        const { moving, staying: crossed } = marksForNudge(marks, rect);
+        const staying = crossed + (data?.strokes ?? []).filter((stroke) => {
+          const xs = stroke.points.map((p) => p.x);
+          const ys = stroke.points.map((p) => p.y);
+          const bbox = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+          return bbox.x1 > rect.x0 && bbox.x0 < rect.x1 && bbox.y1 > rect.y0 && bbox.y0 < rect.y1;
+        }).length;
+
         const report = await api.nudgeText(page, [range], dx, dy);
-        lastNudge.current = { page, ranges: [range], dx, dy };
+
+        /* The marks that moved have to still sit on the letters they were drawn over.
+           If one does not, the write is put back rather than kept: that is the page
+           disagreeing with us, and the same standard as every other check here. */
+        const before = new Map<number, string>();
+        for (const mark of moving) before.set(mark.id, charactersUnder(chars, mark.bbox));
+        let moved: Markish[] = [];
+        for (const mark of moving) {
+          const to = movedBox(mark.bbox, dx, dy);
+          try {
+            if (mark.kind === 'box') await api.moveBox(mark.id, page, to, nowSeconds());
+            else await api.moveImage(mark.id, page, to, nowSeconds());
+            moved.push(mark);
+          } catch {
+            /* A mark that cannot be moved stays where it is; the text still moved and
+               he is told how many marks did not come with it. */
+            continue;
+          }
+        }
         forgetChars(page);
         await loadPage(page, true);
+        const fresh = await loadChars(page).catch(() => null);
+        if (fresh) {
+          const wrong = moved.find((mark) => {
+            const was = before.get(mark.id) ?? '';
+            const now = charactersUnder(fresh, movedBox(mark.bbox, dx, dy));
+            return was !== '' && now !== was;
+          });
+          if (wrong) {
+            /* Put it all back: the text, then the marks. */
+            await api.nudgeText(page, [range], -dx, -dy).catch(() => undefined);
+            for (const mark of moved) {
+              const to = mark.bbox;
+              if (mark.kind === 'box') await api.moveBox(mark.id, page, to, nowSeconds()).catch(() => undefined);
+              else await api.moveImage(mark.id, page, to, nowSeconds()).catch(() => undefined);
+            }
+            forgetChars(page);
+            await loadPage(page, true);
+            setFlash({ text: strings.nudgeMarksDisagree, tone: 'error' });
+            return;
+          }
+        }
+
+        lastNudge.current = { page, ranges: [range], dx, dy, marks: moved };
+        const [boxes, images] = await Promise.all([api.boxesForPage(page), api.imagesForPage(page)]);
+        patchPage(page, (current) => ({ ...current, boxes, images }));
         setFlash({
           text: hits > 0
             ? strings.nudgeOverlap(hits)
-            : strings.nudgeMoved(report.blocks, Math.abs(dy) || Math.abs(dx)),
+            : strings.nudgeMoved(report.blocks, Math.abs(dy) || Math.abs(dx), moved.length, staying),
           tone: hits > 0 ? 'error' : 'ok',
         });
       } catch (reason) {
@@ -4168,12 +4235,17 @@ const friendlyFontName = (base: string): string => {
     [
       busy,
       charRange,
+      charactersUnder,
       forgetChars,
       loadChars,
       loadPage,
+      marksForNudge,
+      movedBox,
       nudgeOverlap,
       pageCache,
+      patchPage,
       strings.editTextNoRange,
+      strings.nudgeMarksDisagree,
       strings.nudgeMoved,
       strings.nudgeOverlap,
       textSel,
@@ -4879,8 +4951,15 @@ const friendlyFontName = (base: string): string => {
         void (async () => {
           try {
             await api.nudgeText(step.page, step.ranges, -step.dx, -step.dy);
+            /* The marks that travelled with the text come back with it. */
+            for (const mark of step.marks) {
+              if (mark.kind === 'box') await api.moveBox(mark.id, step.page, mark.bbox, nowSeconds()).catch(() => undefined);
+              else await api.moveImage(mark.id, step.page, mark.bbox, nowSeconds()).catch(() => undefined);
+            }
             forgetChars(step.page);
             await loadPage(step.page, true);
+            const [boxes, images] = await Promise.all([api.boxesForPage(step.page), api.imagesForPage(step.page)]);
+            patchPage(step.page, (current) => ({ ...current, boxes, images }));
             setFlash({ text: strings.toastUndone, tone: 'ok' });
           } catch (reason) {
             setFlash({ text: String(reason), tone: 'error' });
