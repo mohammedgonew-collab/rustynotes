@@ -5364,17 +5364,10 @@ pub fn delete_ranges_mode(
     if mode == DeleteMode::CloseGap && !bands.is_empty() {
         let band_bottom = bands.iter().map(|b| b.0).fold(f32::MAX, f32::min);
         let band_top = bands.iter().map(|b| b.1).fold(f32::MIN, f32::max);
-        /* A gap-close moves every block below the line up by one line, so the text
-           travels through the whole column under the deleted line. Anything drawn in
-           that column - the box a paragraph sits in, a bar, a highlight band, a picture
-           - stays where it is, and the text comes up beside the wrong line: out of its
-           box, over a border. A footer under the last line of text is not in the column,
-           and the background a slide is drawn on sits under the text, which is why
-           those pages still close. */
         let mut trial_replacements: Vec<(usize, usize, String)> = Vec::new();
         let mut trial_moves: Vec<Move> = Vec::new();
         let mut trial_expected: Vec<ExpectedMove> = Vec::new();
-        let (shift, moved, column_low) = shift_below(
+        let (shift, moved, moving) = shift_below(
             &pm,
             &blocks,
             &content,
@@ -5383,9 +5376,33 @@ pub fn delete_ranges_mode(
             &mut trial_moves,
             &mut trial_expected,
         );
-        let column_low = column_low.map_or(band_bottom, |low| low.min(band_bottom));
-        let blocked = painted_in(&content, band_bottom, band_top)
-            || (moved > 0 && painted_in(&content, column_low, band_bottom));
+        /* Where each moved line will land, from the characters themselves: PDFium's own
+           ink box per glyph, moved up by the shift and given the air a reader needs. A
+           line that lands on paint is a line drawn through a border, a bar or a
+           picture, so the close is refused. A line that only passes over paint on its
+           way up lands in clear space and is fine: closing a gap is moving text into
+           the room a line left, and that room is empty by definition. */
+        let mut landed_on_paint = false;
+        for (baseline, size, dy) in &moving {
+            let tol = (0.5 * size).max(0.5);
+            let mut low = f32::MAX;
+            let mut high = f32::MIN;
+            for c in &pm.chars {
+                if (c.1 - *baseline).abs() <= tol {
+                    low = low.min(c.5);
+                    high = high.max(c.6);
+                }
+            }
+            if low > high {
+                continue;
+            }
+            let margin = comfortable_margin(*size);
+            if painted_in(&content, low + dy - margin, high + dy + margin) {
+                landed_on_paint = true;
+                break;
+            }
+        }
+        let blocked = painted_in(&content, band_bottom, band_top) || landed_on_paint;
         if blocked {
             // Moving the text would put it over a drawn bar, box or rule that stays put,
             // so the text is removed and the space is left empty instead.
@@ -5409,6 +5426,18 @@ pub fn delete_ranges_mode(
     check_overlaps(&replacements)?;
     let bytes = commit(&mut doc, page_id, &content, replacements, &moves, &expected, 0)?;
     Ok((bytes, reports))
+}
+
+/// The air a moved line needs between its glyphs and anything drawn, before the close is
+/// called safe: a quarter of the line's own type size, never less than one point.
+///
+/// A quarter of the size is roughly the gap a reader sees between a descender and the
+/// rule under it on a printed page, so a line landing tighter than that reads as drawn
+/// through the border even when no ink technically overlaps. It is also small enough
+/// that a line landing in genuinely empty space - the room a bullet just left, say - is
+/// not refused for being near nothing.
+fn comfortable_margin(size: f32) -> f32 {
+    (size * 0.25).max(1.0)
 }
 
 /// True when the page paints something that is not text inside a band of the sheet.
@@ -5582,8 +5611,8 @@ fn line_pitch(pm: &PdfiumChars, baseline: f32, size: f32) -> f32 {
 ///
 /// The block's own positioning operator is rewritten, so the lines really move: the
 /// glyphs stay the same and only their place on the page changes. Returns the shift
-/// applied, how many blocks moved, and the lowest point the moved text will occupy,
-/// which is the bottom of the column the caller has to check for paint in the way.
+/// applied, how many blocks moved, and every line that will move as (baseline, size,
+/// how far up it goes), which is what the caller checks for paint in the way.
 fn shift_below(
     pm: &PdfiumChars,
     blocks: &[Block],
@@ -5592,7 +5621,7 @@ fn shift_below(
     replacements: &mut Vec<(usize, usize, String)>,
     moves: &mut Vec<Move>,
     expected: &mut Vec<ExpectedMove>,
-) -> (f32, usize, Option<f32>) {
+) -> (f32, usize, Vec<(f32, f32, f32)>) {
     // One entry per deleted line, top of the page first: where that line sat, and
     // how far the next line down has to come up to close it.
     let mut lines: Vec<(f32, f32, f32)> = Vec::new();
@@ -5613,14 +5642,14 @@ fn shift_below(
         }
     }
     if lines.is_empty() {
-        return (0.0, 0, None);
+        return (0.0, 0, Vec::new());
     }
     let total: f32 = lines.iter().map(|l| l.1).sum();
     let mut moved = 0usize;
     let mut largest = 0.0f32;
-    /* The lowest point the moved text will occupy: the bottom of the column the text
-       travels through, which is what the caller checks for paint in the way. */
-    let mut lowest: Option<f32> = None;
+    /* Every line that comes up, with the air it will need: the caller checks each of
+       them against the page's own paint. */
+    let mut moving: Vec<(f32, f32, f32)> = Vec::new();
     for block in blocks {
         if block.segments.is_empty() {
             continue;
@@ -5649,18 +5678,13 @@ fn shift_below(
             expected.push(ExpectedMove { line: highest, delta: [0.0, dy], tol: 0.5 });
             moved += 1;
             largest = largest.max(dy);
-            /* Descenders reach below the baseline, so the column's own bottom is the
-               lowest baseline minus its face size: paint there is paint the text is
-               being moved across. */
-            let bottom = block
-                .segments
-                .iter()
-                .map(|segment| segment.device_at(0.0).1 - segment.size)
-                .fold(f32::MAX, f32::min);
-            lowest = Some(lowest.map_or(bottom, |low: f32| low.min(bottom)));
+            for segment in &block.segments {
+                let (_, baseline) = segment.device_at(0.0);
+                moving.push((baseline, segment.size, dy));
+            }
         }
     }
-    (largest, moved, lowest)
+    (largest, moved, moving)
 }
 
 /// Moves every text block that starts on the edited run's line, at or after the

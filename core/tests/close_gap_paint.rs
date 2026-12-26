@@ -257,3 +257,23 @@ fn the_refusal_says_in_words_what_stopped_it() {
         "the reason reads like a code, not a sentence: {reason}"
     );
 }
+
+#[test]
+fn a_line_that_only_passes_over_paint_still_closes() {
+    /* A rule below the last line of the paragraph. The text passes over it on the way
+       up but lands in clear space, which is what closing a gap is: the room a line left
+       is empty, so moving into it is safe even when there is a drawing under the column. */
+    let (moved, reason) = close("gap-passed", Paint::Over(60.0, 620.0, 420.0, 8.0));
+    assert!(moved > 0, "the gap was not closed over a rule the text only passes: {reason:?}");
+    assert!(reason.is_none(), "the gap was closed but still explained: {reason:?}");
+}
+
+#[test]
+fn a_line_landing_touching_paint_is_refused() {
+    /* The third line comes up to 669.76..689.76. A bar at 691..693 leaves it 1.2pt of
+       air, less than the margin a printed line needs, so the close is refused rather
+       than squeezing the line onto the rule. */
+    let (moved, reason) = close("gap-squeeze", Paint::Over(60.0, 691.0, 420.0, 2.0));
+    assert_eq!(moved, 0, "the text was squeezed onto a rule it lands touching");
+    assert!(reason.is_some(), "the refusal did not say why");
+}
