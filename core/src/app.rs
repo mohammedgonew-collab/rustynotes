@@ -16,6 +16,7 @@ use crate::assemble::{self, Assembly};
 use crate::doc::{self, RecentFile, RecentStore};
 use crate::marks::{self, ImageMark, InkStroke, MarkId, RectMark, StrokeKind, TextBox};
 use crate::model::{normalize_tag, Anchor, BBox, FileHash, Note, NoteId, NoteKind, PdfPoint};
+use crate::pdf::drawing_move;
 use crate::pdf::edit::{self, NudgeReport, DeleteMode, DeleteReport, EditReport, EditStyle, PageChar, RunTarget};
 use crate::pdf::object_edit::{self, PageObject};
 use crate::pdf::text::{extract_page_text, TextError};
@@ -69,6 +70,17 @@ pub struct NoteDraft {
     pub body: String,
 }
 
+/// One drawing move, as undo and redo need it: the move, not copies of the file.
+#[derive(Debug, Clone)]
+pub struct DrawingStep {
+    page: usize,
+    /// The drawing where the step last left it.
+    at: drawing_move::Drawing,
+    dx: f32,
+    dy: f32,
+    undone: bool,
+}
+
 /// Errors produced by [`Session`].
 /// One region of a page, rendered and encoded on its own.
 ///
@@ -113,6 +125,8 @@ pub enum AppError {
     Edit(#[from] crate::pdf::edit::EditError),
     #[error("{0}")]
     ObjectEdit(#[from] crate::pdf::object_edit::ObjectEditError),
+    #[error(transparent)]
+    Drawing(#[from] crate::pdf::drawing_move::DrawingError),
     #[error("could not write the document: {0}")]
     Io(#[from] std::io::Error),
     #[error("nothing was written: {0}")]
@@ -734,6 +748,81 @@ impl Session {
         )?;
         self.write_document(&bytes)?;
         self.page_objects(page)
+    }
+
+    /// The drawings on a page, as [`Session::move_drawing`] takes them.
+    ///
+    /// # Errors
+    ///
+    /// When the file or the page cannot be read.
+    pub fn page_drawings(&self, page: usize) -> Result<Vec<drawing_move::Drawing>, AppError> {
+        Ok(drawing_move::drawings_on_page(&std::fs::read(&self.path)?, page)?)
+    }
+
+    /// Moves one drawing with a single write and returns its undo step.
+    ///
+    /// The open document is never mutated before the write, so a refusal or a
+    /// failed check leaves nothing to roll back.
+    ///
+    /// # Errors
+    ///
+    /// When the move is refused or the file cannot be written.
+    pub fn move_drawing(
+        &mut self,
+        page: usize,
+        picked: &drawing_move::Drawing,
+        dx: f32,
+        dy: f32,
+    ) -> Result<(drawing_move::MoveReport, DrawingStep), AppError> {
+        let report = self.write_drawing_move(page, picked, dx, dy)?;
+        let step = DrawingStep { page, at: report.drawing.clone(), dx, dy, undone: false };
+        Ok((report, step))
+    }
+
+    /// Moves the drawing back.
+    ///
+    /// # Errors
+    ///
+    /// Refused when the step is already undone, or the drawing is no longer where
+    /// the step left it.
+    pub fn undo_drawing_move(&mut self, step: &mut DrawingStep) -> Result<(), AppError> {
+        self.replay(step, true)
+    }
+
+    /// Applies an undone move again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::undo_drawing_move`].
+    pub fn redo_drawing_move(&mut self, step: &mut DrawingStep) -> Result<(), AppError> {
+        self.replay(step, false)
+    }
+
+    fn replay(&mut self, step: &mut DrawingStep, undo: bool) -> Result<(), AppError> {
+        if step.undone == undo {
+            return Err(drawing_move::DrawingError::Refused(
+                "[history] that step is already in that state".to_string(),
+            )
+            .into());
+        }
+        let sign = if undo { -1.0 } else { 1.0 };
+        let report = self.write_drawing_move(step.page, &step.at, sign * step.dx, sign * step.dy)?;
+        step.at = report.drawing;
+        step.undone = undo;
+        Ok(())
+    }
+
+    fn write_drawing_move(
+        &mut self,
+        page: usize,
+        picked: &drawing_move::Drawing,
+        dx: f32,
+        dy: f32,
+    ) -> Result<drawing_move::MoveReport, AppError> {
+        self.editable()?;
+        let (bytes, report) = drawing_move::move_drawing(&std::fs::read(&self.path)?, page, picked, dx, dy)?;
+        self.write_document(&bytes)?;
+        Ok(report)
     }
 
     /// Removes one page object, and reports the page's objects as they are

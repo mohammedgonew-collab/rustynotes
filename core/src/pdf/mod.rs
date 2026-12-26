@@ -6,6 +6,7 @@
 
 pub mod arabic;
 pub mod compress;
+pub mod drawing_move;
 pub mod edit;
 pub mod object_edit;
 pub mod ocr_layer;

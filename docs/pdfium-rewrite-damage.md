@@ -45,3 +45,8 @@ Moving only the orange bar 300 points to the right:
     words moved or gone: [('out', 111.028), ('words', 150.38), ('here', 211.61)]
 
 Deleting it gives the same list. Only `orange bar` should be in it.
+
+## The drawing move
+
+`pdf::drawing_move` does not use the rewrite. The same move of the orange bar
+through it gives, in Poppler, `changed rows: ['orange bar']` and no word moved.

@@ -152,7 +152,7 @@ pub enum PictureError {
 // Content stream tokens
 // ---------------------------------------------------------------------------
 
-const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub(crate) const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// How deep a chain of form XObjects may nest before the scan stops descending.
 const MAX_FORM_DEPTH: u8 = 6;
@@ -162,7 +162,7 @@ const MAX_FORM_DEPTH: u8 = 6;
 /// The range is what lets an edit cut exactly one operator out without touching
 /// a byte of its neighbours.
 #[derive(Debug, Clone, PartialEq)]
-enum Tok<'a> {
+pub(crate) enum Tok<'a> {
     Number { value: f32, start: usize, end: usize },
     Name { name: &'a [u8], start: usize, end: usize },
     Op { op: &'a [u8], start: usize, end: usize },
@@ -178,7 +178,7 @@ fn is_delimiter(byte: u8) -> bool {
 }
 
 /// Reads the next token, skipping whitespace and comments.
-fn next_token<'a>(data: &'a [u8], cursor: &mut usize) -> Option<Tok<'a>> {
+pub(crate) fn next_token<'a>(data: &'a [u8], cursor: &mut usize) -> Option<Tok<'a>> {
     while *cursor < data.len() {
         let byte = data[*cursor];
         if is_space(byte) {
@@ -294,7 +294,7 @@ fn parse_number(word: &[u8]) -> Option<f32> {
 }
 
 /// `matrix` applied after `ctm`, as a reader composes them.
-fn concat(matrix: [f32; 6], ctm: [f32; 6]) -> [f32; 6] {
+pub(crate) fn concat(matrix: [f32; 6], ctm: [f32; 6]) -> [f32; 6] {
     [
         matrix[0] * ctm[0] + matrix[1] * ctm[2],
         matrix[0] * ctm[1] + matrix[1] * ctm[3],
@@ -305,7 +305,7 @@ fn concat(matrix: [f32; 6], ctm: [f32; 6]) -> [f32; 6] {
     ]
 }
 
-fn apply(matrix: [f32; 6], x: f32, y: f32) -> (f32, f32) {
+pub(crate) fn apply(matrix: [f32; 6], x: f32, y: f32) -> (f32, f32) {
     (
         x * matrix[0] + y * matrix[2] + matrix[4],
         x * matrix[1] + y * matrix[3] + matrix[5],
@@ -313,7 +313,7 @@ fn apply(matrix: [f32; 6], x: f32, y: f32) -> (f32, f32) {
 }
 
 /// The box a unit square maps to under `matrix`, as a page-space rectangle.
-fn unit_box(matrix: [f32; 6]) -> BBox {
+pub(crate) fn unit_box(matrix: [f32; 6]) -> BBox {
     let corners = [
         apply(matrix, 0.0, 0.0),
         apply(matrix, 1.0, 0.0),
@@ -333,7 +333,7 @@ fn unit_box(matrix: [f32; 6]) -> BBox {
     BBox { x0, y0, x1, y1 }
 }
 
-fn last_six(operands: &[Tok<'_>]) -> Option<[f32; 6]> {
+pub(crate) fn last_six(operands: &[Tok<'_>]) -> Option<[f32; 6]> {
     if operands.len() < 6 {
         return None;
     }
@@ -352,19 +352,19 @@ fn last_six(operands: &[Tok<'_>]) -> Option<[f32; 6]> {
 // Document plumbing
 // ---------------------------------------------------------------------------
 
-fn resolve<'a>(doc: &'a Document, object: &'a Object) -> &'a Object {
+pub(crate) fn resolve<'a>(doc: &'a Document, object: &'a Object) -> &'a Object {
     match object {
         Object::Reference(id) => doc.get_object(*id).unwrap_or(object),
         other => other,
     }
 }
 
-fn as_dict<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Dictionary> {
+pub(crate) fn as_dict<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Dictionary> {
     resolve(doc, object).as_dict().ok()
 }
 
 /// A page's resource dictionary, following `/Parent` for an inherited one.
-fn page_resources<'a>(doc: &'a Document, page_id: ObjectId) -> Option<&'a Dictionary> {
+pub(crate) fn page_resources<'a>(doc: &'a Document, page_id: ObjectId) -> Option<&'a Dictionary> {
     let mut current = Some(page_id);
     let mut depth = 0;
     while let Some(id) = current {
@@ -384,7 +384,7 @@ fn page_resources<'a>(doc: &'a Document, page_id: ObjectId) -> Option<&'a Dictio
 }
 
 /// The `/XObject` dictionary a resource dictionary points at.
-fn xobjects<'a>(doc: &'a Document, resources: Option<&'a Dictionary>) -> Option<&'a Dictionary> {
+pub(crate) fn xobjects<'a>(doc: &'a Document, resources: Option<&'a Dictionary>) -> Option<&'a Dictionary> {
     let resources = resources?;
     as_dict(doc, resources.get(b"XObject").ok()?)
 }
@@ -398,11 +398,11 @@ fn subtype_is(object: &Object, wanted: &[u8]) -> bool {
         .is_some_and(|name| name == wanted)
 }
 
-fn is_image(object: &Object) -> bool {
+pub(crate) fn is_image(object: &Object) -> bool {
     subtype_is(object, b"Image")
 }
 
-fn is_form(object: &Object) -> bool {
+pub(crate) fn is_form(object: &Object) -> bool {
     subtype_is(object, b"Form")
 }
 
@@ -422,12 +422,12 @@ fn stream_bytes(object: &Object) -> Option<Vec<u8>> {
 /// One entry of a page's `/Contents`: an object we can rewrite, or a stream
 /// written directly into the page dictionary.
 #[derive(Debug, Clone)]
-enum ContentEntry {
+pub(crate) enum ContentEntry {
     Object(ObjectId),
     Direct(Vec<u8>),
 }
 
-fn content_entries(doc: &Document, page_id: ObjectId) -> Vec<ContentEntry> {
+pub(crate) fn content_entries(doc: &Document, page_id: ObjectId) -> Vec<ContentEntry> {
     let Ok(page) = doc.get_object(page_id).and_then(Object::as_dict) else {
         return Vec::new();
     };
@@ -457,7 +457,7 @@ fn content_entries(doc: &Document, page_id: ObjectId) -> Vec<ContentEntry> {
     }
 }
 
-fn entry_bytes(doc: &Document, entry: &ContentEntry) -> Option<Vec<u8>> {
+pub(crate) fn entry_bytes(doc: &Document, entry: &ContentEntry) -> Option<Vec<u8>> {
     match entry {
         ContentEntry::Object(id) => stream_bytes(doc.get_object(*id).ok()?),
         ContentEntry::Direct(data) => Some(data.clone()),
@@ -483,7 +483,7 @@ fn inherited_number(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<i64
     None
 }
 
-fn page_rotation(doc: &Document, page_id: ObjectId) -> i32 {
+pub(crate) fn page_rotation(doc: &Document, page_id: ObjectId) -> i32 {
     inherited_number(doc, page_id, b"Rotate")
         .and_then(|degrees| i32::try_from(degrees).ok())
         .unwrap_or(0)
@@ -491,7 +491,7 @@ fn page_rotation(doc: &Document, page_id: ObjectId) -> i32 {
 }
 
 /// A page box as `[llx, lly, urx, ury]`, inherited through `/Parent`.
-fn page_box_key(doc: &Document, page_id: ObjectId, key: &[u8]) -> [f32; 4] {
+pub(crate) fn page_box_key(doc: &Document, page_id: ObjectId, key: &[u8]) -> [f32; 4] {
     let mut current = Some(page_id);
     let mut depth = 0;
     while let Some(id) = current {
@@ -687,9 +687,9 @@ impl<'a> Scan<'a> {
 /// `cursor` is the byte just after the `BI` operator. Returns the byte just past
 /// the closing `EI`, and the pixel size when the dictionary states one.
 /// An inline image's parameters and where its samples sit.
-struct InlineImage {
+pub(crate) struct InlineImage {
     /// Byte just past the closing `EI`.
-    end: usize,
+    pub(crate) end: usize,
     /// First byte of the sample data.
     data_start: usize,
     /// One past the last byte of the sample data.
@@ -706,7 +706,7 @@ enum InlineValue {
     Name(Vec<u8>),
 }
 
-fn read_inline_image(data: &[u8], cursor: usize) -> InlineImage {
+pub(crate) fn read_inline_image(data: &[u8], cursor: usize) -> InlineImage {
     let mut index = cursor;
     let mut width = 0u32;
     let mut height = 0u32;
@@ -851,7 +851,7 @@ fn scan_page(doc: &Document, page_id: ObjectId) -> (Vec<Draw>, usize) {
     (scan.draws, scan.inline_images)
 }
 
-fn page_id_of(doc: &Document, page_index: usize) -> Result<ObjectId, PictureError> {
+pub(crate) fn page_id_of(doc: &Document, page_index: usize) -> Result<ObjectId, PictureError> {
     let key = u32::try_from(page_index).map_err(|_| PictureError::PageOutOfRange(page_index))? + 1;
     doc.get_pages().get(&key).copied().ok_or(PictureError::PageOutOfRange(page_index))
 }
@@ -1252,7 +1252,7 @@ fn image_still_drawn(doc: &Document, id: ObjectId) -> bool {
 }
 
 /// Turns a box in unrotated user space into the displayed space the app works in.
-fn user_to_displayed(rotation: i32, media: [f32; 4], bbox: BBox) -> BBox {
+pub(crate) fn user_to_displayed(rotation: i32, media: [f32; 4], bbox: BBox) -> BBox {
     let [llx, lly, urx, ury] = media;
     let width = urx - llx;
     let height = ury - lly;
